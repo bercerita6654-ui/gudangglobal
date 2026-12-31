@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { User, Role, Order, OrderItem } from '../../types';
 import { isUserInGroup, fetchGAS, resizeImageFile, parseLaporanUrls, getDriveId, parseGudangInfo } from '../../services/api';
-import { X, User as UserIcon, MapPin, Edit, ZoomIn, Image as ImageIcon, MessageSquare } from 'lucide-react';
+import { X, User as UserIcon, MapPin, Edit, ZoomIn, Image as ImageIcon, MessageSquare, FileText } from 'lucide-react';
 
 interface OrderDetailModalProps {
   order: Order | null;
@@ -10,6 +10,7 @@ interface OrderDetailModalProps {
   onClose: () => void;
   onSuccess: () => void;
   openChatModal?: (orderId: string) => void;
+  openSuratJalanModal?: (order: Order) => void;
   openImageZoom: (src: string, driveId?: string) => void;
   showAlert: (type: 'success' | 'warning', title: string, message: string) => void;
 }
@@ -21,6 +22,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onClose,
   onSuccess,
   openChatModal,
+  openSuratJalanModal,
   openImageZoom,
   showAlert
 }) => {
@@ -274,7 +276,21 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           {/* Upload Bukti Susulan hidden per user request */}
         </div>
 
-        <div className="p-5 bg-white border-t border-slate-100 flex justify-center gap-3">
+        <div className="p-5 bg-white border-t border-slate-100 flex flex-wrap justify-center gap-2.5">
+          {openSuratJalanModal && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetOrder = order;
+                onClose();
+                openSuratJalanModal(targetOrder);
+              }}
+              className="flex-1 min-w-[130px] bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 font-black py-3.5 rounded-xl text-xs sm:text-sm transition-colors tracking-wide flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span>Surat Jalan</span>
+            </button>
+          )}
           {openChatModal && (
             <button
               type="button"
@@ -283,15 +299,15 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 onClose();
                 openChatModal(targetId);
               }}
-              className="flex-1 bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 font-black py-3.5 rounded-xl text-xs sm:text-sm transition-colors tracking-wide flex items-center justify-center gap-1.5 cursor-pointer"
+              className="flex-1 min-w-[130px] bg-orange-500 text-white hover:bg-orange-600 font-black py-3.5 rounded-xl text-xs sm:text-sm transition-colors tracking-wide flex items-center justify-center gap-2 cursor-pointer shadow-sm"
             >
-              <MessageSquare className="w-4 h-4" />
+              <MessageSquare className="w-4 h-4 shrink-0" />
               <span>Chat ({parseGudangInfo(order.gudangInfo).comments.length})</span>
             </button>
           )}
           <button
             onClick={onClose}
-            className="flex-1 bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900 font-bold py-3.5 rounded-xl text-sm transition-colors tracking-wide cursor-pointer"
+            className="flex-1 min-w-[100px] bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900 font-bold py-3.5 rounded-xl text-sm transition-colors tracking-wide cursor-pointer"
           >
             Tutup
           </button>

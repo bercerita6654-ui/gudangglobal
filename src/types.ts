@@ -77,6 +77,8 @@ export interface LaporanUrlItem {
   sku?: string;
 }
 
+export type ChatResolutionStatus = 'open' | 'resolved';
+
 export interface TransferComment {
   id: string;
   username: string;
@@ -100,6 +102,7 @@ export interface SkuHistoryRecord {
   status: string;
   laporanUrl?: string;
   commentsCount?: number;
+  chatStatus?: ChatResolutionStatus;
   timestamp?: number;
 }
 

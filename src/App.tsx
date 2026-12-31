@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { User, Role, Product, Order, SkuGroupData, AlertModalState } from './types';
-import { loadCatalogData, fetchGAS, isUserInGroup } from './services/api';
+import { loadCatalogData, fetchGAS, isUserInGroup, parseGudangInfo } from './services/api';
 import { playNotificationSound, unlockNotificationAudio } from './services/notificationSound';
 import { LoginView } from './components/LoginView';
 import { Header } from './components/Header';
@@ -16,13 +16,44 @@ import { OrderDetailModal } from './components/modals/OrderDetailModal';
 import { EditOrderModal } from './components/modals/EditOrderModal';
 import { DiscrepancyModal } from './components/modals/DiscrepancyModal';
 import { TransferChatModal } from './components/modals/TransferChatModal';
+import { SuratJalanModal } from './components/modals/SuratJalanModal';
 import { ImageZoomModal } from './components/modals/ImageZoomModal';
 import { AlertModal } from './components/modals/AlertModal';
 
+const SESSION_STORAGE_KEY = 'gm_auth_session_v1';
+
+function loadSavedSession(): { user: User; role: Role } | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.user && parsed.user.name) {
+      return {
+        user: { name: String(parsed.user.name), phone: String(parsed.user.phone || '') },
+        role: parsed.role === 'server' ? 'server' : 'gudang'
+      };
+    }
+  } catch (e) {}
+  return null;
+}
+
+function getDefaultViewForSession(userRole: Role, userData: User): string {
+  const areaStr = String(userData.phone || '').toLowerCase();
+  const isBarangMasuk = areaStr.includes('masuk') || areaStr.includes('data');
+  if (userRole === 'gudang' && isBarangMasuk) return 'katalog';
+  return 'gudang';
+}
+
 export function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [role, setRole] = useState<Role>('gudang');
-  const [activeView, setActiveView] = useState<string>('gudang');
+  const initialSessionRef = useRef<{ user: User; role: Role } | null>(loadSavedSession());
+
+  const [user, setUser] = useState<User | null>(() => initialSessionRef.current?.user || null);
+  const [role, setRole] = useState<Role>(() => initialSessionRef.current?.role || 'gudang');
+  const [activeView, setActiveView] = useState<string>(() =>
+    initialSessionRef.current
+      ? getDefaultViewForSession(initialSessionRef.current.role, initialSessionRef.current.user)
+      : 'gudang'
+  );
 
   // Data
   const [allProducts, setAllProducts] = useState<Product[]>([]);
@@ -42,6 +73,7 @@ export function App() {
   const [isReceiveModalOpen, setIsReceiveModalOpen] = useState(false);
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [suratJalanOrder, setSuratJalanOrder] = useState<Order | null>(null);
   const [editOrderId, setEditOrderId] = useState<string | null>(null);
   const [chatOrderId, setChatOrderId] = useState<string | null>(null);
   const [discrepancySkuGroup, setDiscrepancySkuGroup] = useState<SkuGroupData | null>(null);
@@ -50,6 +82,7 @@ export function App() {
 
   const knownIncomingIdsRef = useRef<Set<string> | null>(null);
   const knownReceivedIdsRef = useRef<Set<string> | null>(null);
+  const knownCommentIdsRef = useRef<Set<string> | null>(null);
 
   const showAlert = useCallback((type: 'success' | 'warning', title: string, message: string) => {
     setAlertState({
@@ -110,17 +143,15 @@ export function App() {
     unlockNotificationAudio();
     knownIncomingIdsRef.current = null;
     knownReceivedIdsRef.current = null;
+    knownCommentIdsRef.current = null;
     setUser(userData);
     setRole(userRole);
 
-    const areaStr = String(userData.phone).toLowerCase();
-    const isBarangMasuk = areaStr.includes('masuk') || areaStr.includes('data');
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ user: userData, role: userRole }));
+    } catch (e) {}
 
-    if (userRole === 'gudang' && isBarangMasuk) {
-      setActiveView('katalog');
-    } else {
-      setActiveView('gudang');
-    }
+    setActiveView(getDefaultViewForSession(userRole, userData));
 
     handleFetchCatalog();
     handleFetchOrders();
@@ -129,6 +160,10 @@ export function App() {
   const handleLogout = () => {
     knownIncomingIdsRef.current = null;
     knownReceivedIdsRef.current = null;
+    knownCommentIdsRef.current = null;
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch (e) {}
     setUser(null);
     setActiveView('gudang');
     showAlert('success', 'Logged Out', 'Sesi Anda telah diakhiri dengan aman.');
@@ -250,6 +285,7 @@ export function App() {
 
     const currentIncomingIds = new Set<string>();
     const currentReceivedIds = new Set<string>();
+    const currentOtherCommentIds = new Set<string>();
 
     orders.forEach((o) => {
       if (!o || !o.customer || o.customer.name !== 'INTERNAL_TRANSFER') return;
@@ -277,11 +313,26 @@ export function App() {
       if (isRelevant && (status === 'diterima' || status === 'selesai')) {
         currentReceivedIds.add(String(o.id));
       }
+
+      if (isRelevant) {
+        const parsed = parseGudangInfo(o.gudangInfo);
+        parsed.comments.forEach((c) => {
+          const authorLower = String(c.username || '').toLowerCase().trim();
+          if (c.id && authorLower !== myName.trim()) {
+            currentOtherCommentIds.add(c.id);
+          }
+        });
+      }
     });
 
-    if (knownIncomingIdsRef.current === null || knownReceivedIdsRef.current === null) {
+    if (
+      knownIncomingIdsRef.current === null ||
+      knownReceivedIdsRef.current === null ||
+      knownCommentIdsRef.current === null
+    ) {
       knownIncomingIdsRef.current = currentIncomingIds;
       knownReceivedIdsRef.current = currentReceivedIds;
+      knownCommentIdsRef.current = currentOtherCommentIds;
       return;
     }
 
@@ -299,13 +350,23 @@ export function App() {
       }
     });
 
+    let hasNewChat = false;
+    currentOtherCommentIds.forEach((id) => {
+      if (!knownCommentIdsRef.current!.has(id)) {
+        hasNewChat = true;
+      }
+    });
+
     knownIncomingIdsRef.current = currentIncomingIds;
     knownReceivedIdsRef.current = currentReceivedIds;
+    knownCommentIdsRef.current = currentOtherCommentIds;
 
     if (hasNewIncoming) {
       playNotificationSound('incoming');
     } else if (hasNewReceived) {
       playNotificationSound('received');
+    } else if (hasNewChat) {
+      playNotificationSound('chat');
     }
   }, [orders, user, role]);
 
@@ -368,6 +429,7 @@ export function App() {
             openOrderDetail={(order) => setDetailOrder(order)}
             openEditOrderModal={handleOpenEditOrderModal}
             openChatModal={(id) => setChatOrderId(id)}
+            openSuratJalanModal={(order) => setSuratJalanOrder(order)}
             openImageZoom={(src, driveId) => setImageZoom({ src, driveId })}
             initialSearch={transferHistoryInitialSearch}
           />
@@ -435,8 +497,14 @@ export function App() {
         onClose={() => setDetailOrder(null)}
         onSuccess={handleFetchOrders}
         openChatModal={(id) => setChatOrderId(id)}
+        openSuratJalanModal={(ord) => setSuratJalanOrder(ord)}
         openImageZoom={(src, driveId) => setImageZoom({ src, driveId })}
         showAlert={showAlert}
+      />
+
+      <SuratJalanModal
+        order={suratJalanOrder}
+        onClose={() => setSuratJalanOrder(null)}
       />
 
       <EditOrderModal

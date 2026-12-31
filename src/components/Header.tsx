@@ -35,14 +35,16 @@ export const Header: React.FC<HeaderProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(() => isNotificationSoundEnabled());
   const [hasCustomIncoming, setHasCustomIncoming] = useState(() => Boolean(getCustomNotificationAudio('incoming')));
   const [hasCustomReceived, setHasCustomReceived] = useState(() => Boolean(getCustomNotificationAudio('received')));
+  const [hasCustomChat, setHasCustomChat] = useState(() => Boolean(getCustomNotificationAudio('chat')));
   const dropdownRef = useRef<HTMLDivElement>(null);
   const soundDropdownRef = useRef<HTMLDivElement>(null);
 
   const isServer = role === 'server';
   const myArea = String(user.phone).toLowerCase();
 
-  const totalChatCount = useMemo(() => {
-    let count = 0;
+  const { totalChatCount, openChatThreadsCount } = useMemo(() => {
+    let commentsCount = 0;
+    let openThreads = 0;
     const userArea = String(user.phone || '').toLowerCase();
     const userName = String(user.name || '').toLowerCase();
     orders.forEach((o) => {
@@ -61,9 +63,14 @@ export const Header: React.FC<HeaderProps> = ({
         if (!visible) return;
       }
       const parsed = parseGudangInfo(o.gudangInfo);
-      count += parsed.comments.length;
+      if (parsed.comments.length > 0) {
+        commentsCount += parsed.comments.length;
+        if (parsed.chatStatus !== 'resolved') {
+          openThreads++;
+        }
+      }
     });
-    return count;
+    return { totalChatCount: commentsCount, openChatThreadsCount: openThreads };
   }, [orders, isServer, user]);
 
   // Find incoming transfers for user's area
@@ -105,7 +112,7 @@ export const Header: React.FC<HeaderProps> = ({
     setNotificationSoundEnabled(next);
   };
 
-  const handleUploadCustomAudio = (type: 'incoming' | 'received', file: File | undefined) => {
+  const handleUploadCustomAudio = (type: 'incoming' | 'received' | 'chat', file: File | undefined) => {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) return;
     const reader = new FileReader();
@@ -113,17 +120,19 @@ export const Header: React.FC<HeaderProps> = ({
       if (typeof reader.result === 'string') {
         setCustomNotificationAudio(type, reader.result);
         if (type === 'incoming') setHasCustomIncoming(true);
-        else setHasCustomReceived(true);
+        else if (type === 'received') setHasCustomReceived(true);
+        else setHasCustomChat(true);
         playNotificationSound(type, true);
       }
     };
     reader.readAsDataURL(file);
   };
 
-  const handleResetCustomAudio = (type: 'incoming' | 'received') => {
+  const handleResetCustomAudio = (type: 'incoming' | 'received' | 'chat') => {
     setCustomNotificationAudio(type, null);
     if (type === 'incoming') setHasCustomIncoming(false);
-    else setHasCustomReceived(false);
+    else if (type === 'received') setHasCustomReceived(false);
+    else setHasCustomChat(false);
   };
 
   const handleNotifClick = (orderId: string) => {
@@ -184,19 +193,26 @@ export const Header: React.FC<HeaderProps> = ({
 
             <button
               onClick={() => setActiveView('chat-kesalahan')}
-              className={`whitespace-nowrap px-4 py-2.5 rounded-xl font-bold text-[11px] uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-1.5 ${
-                activeView === 'chat-kesalahan' ? 'bg-blue-600 text-white shadow-md' : 'bg-transparent text-slate-600 hover:bg-slate-50'
+              className={`whitespace-nowrap px-4 py-2.5 rounded-xl font-bold text-[11px] uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-2 ${
+                activeView === 'chat-kesalahan'
+                  ? 'bg-orange-500 text-white shadow-md'
+                  : 'bg-orange-50 text-orange-700 hover:bg-orange-100 border border-orange-200'
               }`}
             >
-              <MessageSquare className="w-3.5 h-3.5" />
+              <MessageSquare className="w-4 h-4 shrink-0" />
               <span>Chat Kesalahan</span>
-              {totalChatCount > 0 && (
+              {(openChatThreadsCount > 0 || totalChatCount > 0) && (
                 <span
                   className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
-                    activeView === 'chat-kesalahan' ? 'bg-white text-blue-600' : 'bg-orange-100 text-orange-700'
+                    activeView === 'chat-kesalahan'
+                      ? 'bg-white text-orange-600'
+                      : openChatThreadsCount > 0
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-emerald-500 text-white'
                   }`}
+                  title={openChatThreadsCount > 0 ? `${openChatThreadsCount} diskusi belum selesai` : 'Semua diskusi selesai'}
                 >
-                  {totalChatCount}
+                  {openChatThreadsCount > 0 ? openChatThreadsCount : totalChatCount}
                 </span>
               )}
             </button>
@@ -213,8 +229,31 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {/* Notifikasi, Suara & Keluar */}
+          {/* Chat, Notifikasi, Suara & Keluar */}
           <div className="flex items-center gap-2 border-l border-slate-200 pl-3 ml-2 shrink-0">
+            {/* Quick-access Chat Button */}
+            <button
+              type="button"
+              onClick={() => setActiveView('chat-kesalahan')}
+              title="Buka Chat Kesalahan Transfer"
+              className={`relative p-2.5 rounded-xl transition-colors cursor-pointer border ${
+                activeView === 'chat-kesalahan'
+                  ? 'bg-orange-500 text-white border-orange-500 shadow-sm'
+                  : 'bg-orange-50 text-orange-600 border-orange-200 hover:bg-orange-100'
+              }`}
+            >
+              <MessageSquare className="w-5 h-5" />
+              {(openChatThreadsCount > 0 || totalChatCount > 0) && (
+                <span
+                  className={`absolute -top-1.5 -right-1.5 text-white text-[10px] font-black min-w-[18px] h-[18px] px-1 flex items-center justify-center rounded-full shadow-sm border-2 border-white ${
+                    openChatThreadsCount > 0 ? 'bg-rose-500' : 'bg-emerald-500'
+                  }`}
+                >
+                  {openChatThreadsCount > 0 ? openChatThreadsCount : totalChatCount}
+                </span>
+              )}
+            </button>
+
             {/* Sound Notification Control */}
             <div className="relative" ref={soundDropdownRef}>
               <button
@@ -334,6 +373,48 @@ export const Header: React.FC<HeaderProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {/* Sound 3: Chat / Komentar Baru */}
+                  <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">3. Chat / Komentar Baru</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          unlockNotificationAudio();
+                          playNotificationSound('chat', true);
+                        }}
+                        className="px-2 py-1 bg-orange-50 hover:bg-orange-100 text-orange-700 rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" /> Tes
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <label className="flex-1 px-2 py-1.5 bg-white border border-slate-200 hover:border-orange-300 rounded-lg text-[10px] font-bold text-slate-600 flex items-center justify-center gap-1 cursor-pointer">
+                        <Upload className="w-3 h-3" />
+                        <span>{hasCustomChat ? 'Ganti Audio' : 'Unggah Audio Sendiri'}</span>
+                        <input
+                          type="file"
+                          accept="audio/*"
+                          onChange={(e) => {
+                            handleUploadCustomAudio('chat', e.target.files?.[0]);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                      {hasCustomChat && (
+                        <button
+                          type="button"
+                          onClick={() => handleResetCustomAudio('chat')}
+                          title="Kembali ke suara bawaan"
+                          className="p-1.5 bg-white border border-slate-200 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -365,7 +446,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                   <div className="max-h-80 overflow-y-auto custom-scrollbar p-2 divide-y divide-slate-50">
                     {pendingTransfers.length > 0 ? (
-                      pendingTransfers.map((po) => {
+                      pendingTransfers.map((po, poIdx) => {
                         const sender = po.customer.phone;
                         const senderName = po.note ? po.note.split('-')[0].trim() : 'Gudang';
                         let safeItems: any[] = [];
@@ -383,7 +464,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                         return (
                           <div
-                            key={po.id}
+                            key={`${po.id}-${poIdx}`}
                             className="p-3 hover:bg-slate-50 rounded-xl cursor-pointer transition-colors"
                             onClick={() => handleNotifClick(po.id)}
                           >

@@ -1,7 +1,34 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, Role, Order, OrderItem } from '../types';
-import { isUserInGroup, getStandardArea, getDriveId, parseLaporanUrls, parseGudangInfo, fetchWarehouseAccounts, WarehouseAccount, parseDateString } from '../services/api';
-import { RefreshCw, Search, ArrowRight, CheckCircle2, Clock, Box, Eye, ImageIcon, Layers, Filter, Edit3, MessageSquare } from 'lucide-react';
+import {
+  isUserInGroup,
+  getStandardArea,
+  getDriveId,
+  parseLaporanUrls,
+  parseGudangInfo,
+  fetchWarehouseAccounts,
+  WarehouseAccount,
+  parseDateString,
+  parseOrderItems,
+  getOrderTransferOutcome,
+  exportRowsToCSV
+} from '../services/api';
+import {
+  RefreshCw,
+  Search,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Eye,
+  ImageIcon,
+  Layers,
+  Filter,
+  Edit3,
+  MessageSquare,
+  AlertTriangle,
+  Download,
+  FileText
+} from 'lucide-react';
 
 interface TransferHistorySectionProps {
   user: User;
@@ -13,6 +40,7 @@ interface TransferHistorySectionProps {
   openOrderDetail: (order: Order) => void;
   openEditOrderModal?: (orderId: string) => void;
   openChatModal?: (orderId: string) => void;
+  openSuratJalanModal?: (order: Order) => void;
   openImageZoom: (src: string, driveId?: string) => void;
   initialSearch?: string;
 }
@@ -27,6 +55,7 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
   openOrderDetail,
   openEditOrderModal,
   openChatModal,
+  openSuratJalanModal,
   openImageZoom,
   initialSearch = ''
 }) => {
@@ -35,6 +64,7 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
   const [timeFilter, setTimeFilter] = useState('bulan_ini');
   const [locFilter, setLocFilter] = useState('');
   const [teamUserFilter, setTeamUserFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'matched' | 'discrepancy'>('all');
   const [warehouseAccounts, setWarehouseAccounts] = useState<WarehouseAccount[]>([]);
 
   useEffect(() => {
@@ -84,8 +114,8 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [warehouseAccounts, isServer, user]);
 
-  // Filter transfers
-  const filteredTransfers = useMemo(() => {
+  // Filter transfers before quick status filter (for accurate summary cards)
+  const baseFilteredTransfers = useMemo(() => {
     // 1. Only INTERNAL_TRANSFER
     let myTransfers = orders.filter((o) => o?.customer?.name === 'INTERNAL_TRANSFER');
 
@@ -201,13 +231,7 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
       // Search Filter
       if (searchFilter.trim()) {
         const q = searchFilter.toLowerCase().trim();
-        let safeItems: OrderItem[] = [];
-        if (Array.isArray(o.items)) safeItems = o.items;
-        else if (typeof o.items === 'string') {
-          try {
-            safeItems = JSON.parse(o.items);
-          } catch (e) {}
-        }
+        const safeItems = parseOrderItems(o.items);
         const itemsStr = safeItems.map((it) => `${it.sku || ''} ${it.name || ''}`).join(' ');
         const searchStr = `${o.id} ${o.note || ''} ${itemsStr}`.toLowerCase();
         if (!searchStr.includes(q)) return false;
@@ -215,26 +239,125 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
 
       return true;
     });
-  }, [orders, isServer, user, myArea, timeFilter, locFilter, teamUserFilter, searchFilter]);
+  }, [orders, isServer, user, timeFilter, locFilter, teamUserFilter, searchFilter]);
 
-  // Reversed for latest first
-  const reversedTransfers = useMemo(() => {
-    return [...filteredTransfers].reverse();
-  }, [filteredTransfers]);
-
-  // Stats summary
+  // Stats summary computed before quick status filter
   const stats = useMemo(() => {
     let pending = 0;
-    let completed = 0;
+    let matched = 0;
+    let discrepancy = 0;
+    baseFilteredTransfers.forEach((o) => {
+      const outcome = getOrderTransferOutcome(o);
+      if (outcome === 'pending') pending++;
+      else if (outcome === 'discrepancy') discrepancy++;
+      else matched++;
+    });
+    return { total: baseFilteredTransfers.length, pending, matched, discrepancy };
+  }, [baseFilteredTransfers]);
+
+  // Apply quick status filter + reverse latest first
+  const reversedTransfers = useMemo(() => {
+    const list =
+      statusFilter === 'all'
+        ? baseFilteredTransfers
+        : baseFilteredTransfers.filter((o) => getOrderTransferOutcome(o) === statusFilter);
+    return [...list].reverse();
+  }, [baseFilteredTransfers, statusFilter]);
+
+  const handleExportCSV = () => {
+    const headers = [
+      'ID Transaksi',
+      'Tanggal',
+      'Dari Area',
+      'PIC Pengirim',
+      'Tujuan Area',
+      'Penerima',
+      'Status Pengiriman',
+      'Hasil Cek Qty',
+      'SKU',
+      'Nama Barang',
+      'Unit',
+      'Qty TF',
+      'Qty Terima',
+      'Selisih',
+      'Status Chat Kesalahan'
+    ];
+    const rows: (string | number)[][] = [];
     reversedTransfers.forEach((o) => {
-      if (o.status === 'Diterima' || o.status === 'Disimpan' || o.status === 'Selesai') {
-        completed++;
+      const safeItems = parseOrderItems(o.items);
+      const parsed = parseGudangInfo(o.gudangInfo);
+      const outcome = getOrderTransferOutcome(o);
+      const outcomeText =
+        outcome === 'pending' ? 'Menunggu Diterima' : outcome === 'discrepancy' ? 'Selisih' : 'Sesuai';
+      const senderPic = o.note ? o.note.split('-')[0].trim() : '-';
+      const chatText =
+        parsed.comments.length === 0
+          ? '-'
+          : parsed.chatStatus === 'resolved'
+            ? `Selesai (${parsed.comments.length})`
+            : `Belum Selesai (${parsed.comments.length})`;
+
+      let receiverItems = parsed.items;
+      if (!receiverItems && parsed.qty !== undefined) {
+        const firstSku = safeItems.length > 0 ? safeItems[0].sku : '-';
+        receiverItems = [{ sku: firstSku, qty: parsed.qty, totalQty: parsed.totalQty }];
+      }
+
+      if (safeItems.length === 0) {
+        rows.push([
+          o.id,
+          o.date,
+          o.customer.phone,
+          senderPic,
+          o.customer.address,
+          parsed.name || '-',
+          o.status,
+          outcomeText,
+          '-',
+          '-',
+          '-',
+          0,
+          0,
+          0,
+          chatText
+        ]);
       } else {
-        pending++;
+        safeItems.forEach((it) => {
+          const sQty = Number(it.qty || 0);
+          const matched = receiverItems?.find((r) => r.sku === it.sku);
+          const rQty =
+            outcome === 'pending'
+              ? 0
+              : String(o.status || '').toLowerCase() === 'disimpan'
+                ? sQty
+                : matched
+                  ? Number(matched.qty || 0)
+                  : 0;
+          const diff = outcome === 'pending' ? 0 : rQty - sQty;
+          rows.push([
+            o.id,
+            o.date,
+            o.customer.phone,
+            senderPic,
+            o.customer.address,
+            parsed.name || '-',
+            o.status,
+            outcomeText,
+            it.sku || '-',
+            it.name || '-',
+            it.unit || 'Pcs',
+            sQty,
+            outcome === 'pending' ? '-' : rQty,
+            outcome === 'pending' ? '-' : diff,
+            chatText
+          ]);
+        });
       }
     });
-    return { total: reversedTransfers.length, pending, completed };
-  }, [reversedTransfers]);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    exportRowsToCSV(`riwayat-transfer-${todayStr}.csv`, headers, rows);
+  };
 
   const toggleSelectReceive = (id: string) => {
     setSelectedReceiveIds((prev) =>
@@ -269,37 +392,79 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Visual Stat Cards Header */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+      {/* Visual Stat Cards Header (Clickable Quick Status Filters) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('all')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'all' ? 'border-slate-800 ring-2 ring-slate-200' : 'border-slate-100 hover:border-slate-300'
+          }`}
+        >
           <div>
-            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Total Transfer</p>
-            <p className="text-2xl font-black text-slate-800 mt-0.5">{stats.total} <span className="text-xs font-semibold text-slate-400">Transaksi</span></p>
+            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Total Kiriman</p>
+            <p className="text-2xl font-black text-slate-800 mt-0.5">
+              {stats.total} <span className="text-xs font-semibold text-slate-400">TF</span>
+            </p>
           </div>
-          <div className="w-10 h-10 bg-slate-100 text-slate-600 rounded-xl flex items-center justify-center">
+          <div className="w-10 h-10 bg-slate-100 text-slate-600 rounded-xl flex items-center justify-center shrink-0">
             <Layers className="w-5 h-5" />
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'pending' ? 'border-amber-500 ring-2 ring-amber-100' : 'border-slate-100 hover:border-amber-300'
+          }`}
+        >
           <div>
-            <p className="text-[10px] font-black text-amber-500 uppercase tracking-widest">Sedang Dikirim / Menunggu</p>
-            <p className="text-2xl font-black text-amber-600 mt-0.5">{stats.pending} <span className="text-xs font-semibold text-amber-400">Pengiriman</span></p>
+            <p className="text-[10px] font-black text-amber-500 uppercase tracking-widest">Menunggu Diterima</p>
+            <p className="text-2xl font-black text-amber-600 mt-0.5">
+              {stats.pending} <span className="text-xs font-semibold text-amber-400">TF</span>
+            </p>
           </div>
-          <div className="w-10 h-10 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center">
+          <div className="w-10 h-10 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center shrink-0">
             <Clock className="w-5 h-5" />
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'matched' ? 'all' : 'matched')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'matched' ? 'border-emerald-500 ring-2 ring-emerald-100' : 'border-slate-100 hover:border-emerald-300'
+          }`}
+        >
           <div>
-            <p className="text-[10px] font-black text-emerald-500 uppercase tracking-widest">Selesai Diterima</p>
-            <p className="text-2xl font-black text-emerald-600 mt-0.5">{stats.completed} <span className="text-xs font-semibold text-emerald-400">Diterima</span></p>
+            <p className="text-[10px] font-black text-emerald-500 uppercase tracking-widest">Diterima Sesuai</p>
+            <p className="text-2xl font-black text-emerald-600 mt-0.5">
+              {stats.matched} <span className="text-xs font-semibold text-emerald-400">TF</span>
+            </p>
           </div>
-          <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center">
+          <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </div>
-        </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'discrepancy' ? 'all' : 'discrepancy')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'discrepancy' ? 'border-rose-500 ring-2 ring-rose-100' : 'border-slate-100 hover:border-rose-300'
+          }`}
+        >
+          <div>
+            <p className="text-[10px] font-black text-rose-500 uppercase tracking-widest">Ada Selisih</p>
+            <p className="text-2xl font-black text-rose-600 mt-0.5">
+              {stats.discrepancy} <span className="text-xs font-semibold text-rose-400">TF</span>
+            </p>
+          </div>
+          <div className="w-10 h-10 bg-rose-50 text-rose-600 rounded-xl flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+        </button>
       </div>
 
       {/* Mass Acceptance Banner */}
@@ -424,6 +589,17 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
             )}
 
             <button
+              type="button"
+              onClick={handleExportCSV}
+              disabled={reversedTransfers.length === 0}
+              className="text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-3.5 py-2.5 rounded-xl font-black hover:bg-emerald-100 transition-colors uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="Unduh data riwayat transfer ke file CSV/Excel"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Ekspor CSV
+            </button>
+
+            <button
               onClick={onRefreshOrders}
               className="text-xs bg-orange-50 text-orange-600 px-4 py-2.5 rounded-xl font-bold hover:bg-orange-100 transition-colors uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
             >
@@ -431,6 +607,36 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
               Refresh
             </button>
           </div>
+        </div>
+
+        {/* Quick Status Filter Bar */}
+        <div className="flex flex-wrap items-center gap-2 mb-5">
+          <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 mr-1">Filter Status:</span>
+          {[
+            { id: 'all' as const, label: `Semua (${stats.total})` },
+            { id: 'pending' as const, label: `Menunggu Diterima (${stats.pending})` },
+            { id: 'matched' as const, label: `Sesuai (${stats.matched})` },
+            { id: 'discrepancy' as const, label: `Selisih (${stats.discrepancy})` }
+          ].map((btn) => (
+            <button
+              key={btn.id}
+              type="button"
+              onClick={() => setStatusFilter(btn.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors cursor-pointer border ${
+                statusFilter === btn.id
+                  ? btn.id === 'pending'
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                    : btn.id === 'matched'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                      : btn.id === 'discrepancy'
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                        : 'bg-slate-800 text-white border-slate-800 shadow-2xs'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              {btn.label}
+            </button>
+          ))}
         </div>
 
         {/* Transfer Cards List */}
@@ -447,7 +653,7 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
-            {reversedTransfers.map((o) => {
+            {reversedTransfers.map((o, idx) => {
               let safeItems: OrderItem[] = [];
               if (Array.isArray(o.items)) safeItems = o.items;
               else if (typeof o.items === 'string') {
@@ -498,7 +704,7 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
 
               return (
                 <div
-                  key={o.id}
+                  key={`${o.id}-${idx}`}
                   className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hover:shadow-md transition-all duration-200 overflow-hidden relative"
                 >
                   {/* Card Header: ID, Date, Route & Status */}
@@ -671,24 +877,39 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
                           </div>
                         )}
 
-                        {openChatModal && (
-                          <button
-                            type="button"
-                            onClick={() => openChatModal(o.id)}
-                            className={`w-full py-2.5 px-3 rounded-xl font-bold text-xs border transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
-                              orderComments.length > 0
-                                ? 'bg-orange-50 hover:bg-orange-100 text-orange-700 border-orange-200'
-                                : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
-                            }`}
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            <span>
-                              {orderComments.length > 0
-                                ? `Chat / Komentar (${orderComments.length})`
-                                : 'Komentar / Lapor Kesalahan'}
-                            </span>
-                          </button>
-                        )}
+                        <div className="flex flex-wrap gap-2">
+                          {openSuratJalanModal && (
+                            <button
+                              type="button"
+                              onClick={() => openSuratJalanModal(o)}
+                              className="flex-1 py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl font-black text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <FileText className="w-4 h-4 shrink-0" />
+                              <span>Surat Jalan</span>
+                            </button>
+                          )}
+
+                          {openChatModal && (
+                            <button
+                              type="button"
+                              onClick={() => openChatModal(o.id)}
+                              className={`flex-1 py-2.5 px-3 rounded-xl font-black text-xs border transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                                orderComments.length > 0
+                                  ? parsedGudang.chatStatus === 'resolved'
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-sm'
+                                    : 'bg-orange-500 hover:bg-orange-600 text-white border-orange-500 shadow-sm'
+                                  : 'bg-orange-50 hover:bg-orange-100 text-orange-700 border-orange-200'
+                              }`}
+                            >
+                              <MessageSquare className="w-4 h-4 shrink-0" />
+                              <span>
+                                {orderComments.length > 0
+                                  ? `Chat (${orderComments.length})${parsedGudang.chatStatus === 'resolved' ? ' • Selesai' : ''}`
+                                  : 'Chat Kesalahan'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
 
                         {latestComment && (
                           <div
@@ -699,7 +920,15 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
                               <span className="truncate">
                                 {latestComment.username} ({latestComment.area})
                               </span>
-                              <span className="text-slate-400 font-normal shrink-0">{latestComment.createdAt}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${
+                                  parsedGudang.chatStatus === 'resolved'
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-rose-100 text-rose-700'
+                                }`}
+                              >
+                                {parsedGudang.chatStatus === 'resolved' ? 'Selesai' : 'Belum Selesai'}
+                              </span>
                             </div>
                             <p className="line-clamp-2 text-slate-600">{latestComment.message}</p>
                           </div>

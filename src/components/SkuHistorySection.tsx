@@ -1,7 +1,30 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, Role, Order, OrderItem, SkuGroupData } from '../types';
-import { isUserInGroup, getStandardArea, parseDateString, parseLaporanUrls, parseGudangInfo, getDriveId, fetchWarehouseAccounts, WarehouseAccount } from '../services/api';
-import { Search, RefreshCw, Edit3, Trash2, ArrowRight, Info, MessageSquare } from 'lucide-react';
+import {
+  isUserInGroup,
+  getStandardArea,
+  parseDateString,
+  parseLaporanUrls,
+  parseGudangInfo,
+  getDriveId,
+  fetchWarehouseAccounts,
+  WarehouseAccount,
+  exportRowsToCSV
+} from '../services/api';
+import {
+  Search,
+  RefreshCw,
+  Edit3,
+  Trash2,
+  ArrowRight,
+  Info,
+  MessageSquare,
+  Layers,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  Download
+} from 'lucide-react';
 
 interface SkuHistorySectionProps {
   user: User;
@@ -32,6 +55,7 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
   const [timeFilter, setTimeFilter] = useState('bulan_ini');
   const [teamUserFilter, setTeamUserFilter] = useState('');
   const [sortFilter, setSortFilter] = useState('newest');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'matched' | 'discrepancy'>('all');
   const [warehouseAccounts, setWarehouseAccounts] = useState<WarehouseAccount[]>([]);
 
   useEffect(() => {
@@ -283,6 +307,7 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
           status: o.status,
           laporanUrl: effectiveLaporanUrl,
           commentsCount,
+          chatStatus: parsedGudang.chatStatus,
           timestamp: parseDateString(o.date)
         });
       }
@@ -323,10 +348,161 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
     return results;
   }, [orders, isServer, myArea, timeFilter, teamUserFilter, searchFilter, sortFilter]);
 
+  const skuStats = useMemo(() => {
+    let pending = 0;
+    let matched = 0;
+    let discrepancy = 0;
+    skuGroupList.forEach((item) => {
+      const hasPending = item.history.some((h) => {
+        const st = String(h.status || '').toLowerCase();
+        return st !== 'diterima' && st !== 'selesai' && st !== 'disimpan';
+      });
+      if (hasPending) pending++;
+      if (item.qtyTf !== item.qtyDiterima) discrepancy++;
+      else if (!hasPending) matched++;
+    });
+    return { total: skuGroupList.length, pending, matched, discrepancy };
+  }, [skuGroupList]);
+
+  const filteredSkuList = useMemo(() => {
+    if (statusFilter === 'all') return skuGroupList;
+    return skuGroupList.filter((item) => {
+      const hasPending = item.history.some((h) => {
+        const st = String(h.status || '').toLowerCase();
+        return st !== 'diterima' && st !== 'selesai' && st !== 'disimpan';
+      });
+      if (statusFilter === 'pending') return hasPending;
+      if (statusFilter === 'discrepancy') return item.qtyTf !== item.qtyDiterima;
+      return item.qtyTf === item.qtyDiterima && !hasPending;
+    });
+  }, [skuGroupList, statusFilter]);
+
+  const handleExportSkuCSV = () => {
+    const headers = [
+      'SKU',
+      'Nama Produk',
+      'Unit',
+      'Total Trima Splr',
+      'Total Qty TF',
+      'Total Qty Diterima',
+      'Selisih Total',
+      'ID Transaksi',
+      'Tanggal',
+      'Dari Area',
+      'PIC Pengirim',
+      'Tujuan Area',
+      'Penerima',
+      'Qty TF',
+      'Qty Terima',
+      'Status'
+    ];
+    const rows: (string | number)[][] = [];
+    filteredSkuList.forEach((g) => {
+      const totalDiff = g.qtyDiterima - g.qtyTf;
+      g.history.forEach((h) => {
+        rows.push([
+          g.sku,
+          g.name,
+          g.unit,
+          g.supplierQty,
+          g.qtyTf,
+          g.qtyDiterima,
+          totalDiff,
+          h.id,
+          h.date,
+          h.senderArea,
+          h.senderPic,
+          h.targetArea,
+          h.receiverPic,
+          h.qtyTf,
+          h.qtyDiterima,
+          h.status
+        ]);
+      });
+    });
+    const todayStr = new Date().toISOString().slice(0, 10);
+    exportRowsToCSV(`riwayat-sku-${todayStr}.csv`, headers, rows);
+  };
+
   return (
     <div className="space-y-6">
+      {/* Clickable Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('all')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'all' ? 'border-slate-800 ring-2 ring-slate-200' : 'border-slate-100 hover:border-slate-300'
+          }`}
+        >
+          <div>
+            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Total SKU</p>
+            <p className="text-2xl font-black text-slate-800 mt-0.5">
+              {skuStats.total} <span className="text-xs font-semibold text-slate-400">SKU</span>
+            </p>
+          </div>
+          <div className="w-10 h-10 bg-slate-100 text-slate-600 rounded-xl flex items-center justify-center shrink-0">
+            <Layers className="w-5 h-5" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'pending' ? 'border-amber-500 ring-2 ring-amber-100' : 'border-slate-100 hover:border-amber-300'
+          }`}
+        >
+          <div>
+            <p className="text-[10px] font-black text-amber-500 uppercase tracking-widest">SKU Menunggu</p>
+            <p className="text-2xl font-black text-amber-600 mt-0.5">
+              {skuStats.pending} <span className="text-xs font-semibold text-amber-400">SKU</span>
+            </p>
+          </div>
+          <div className="w-10 h-10 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center shrink-0">
+            <Clock className="w-5 h-5" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'matched' ? 'all' : 'matched')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'matched' ? 'border-emerald-500 ring-2 ring-emerald-100' : 'border-slate-100 hover:border-emerald-300'
+          }`}
+        >
+          <div>
+            <p className="text-[10px] font-black text-emerald-500 uppercase tracking-widest">SKU Balance</p>
+            <p className="text-2xl font-black text-emerald-600 mt-0.5">
+              {skuStats.matched} <span className="text-xs font-semibold text-emerald-400">SKU</span>
+            </p>
+          </div>
+          <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter(statusFilter === 'discrepancy' ? 'all' : 'discrepancy')}
+          className={`text-left bg-white p-4 rounded-2xl border shadow-sm flex items-center justify-between transition-all cursor-pointer ${
+            statusFilter === 'discrepancy' ? 'border-rose-500 ring-2 ring-rose-100' : 'border-slate-100 hover:border-rose-300'
+          }`}
+        >
+          <div>
+            <p className="text-[10px] font-black text-rose-500 uppercase tracking-widest">SKU Selisih</p>
+            <p className="text-2xl font-black text-rose-600 mt-0.5">
+              {skuStats.discrepancy} <span className="text-xs font-semibold text-rose-400">SKU</span>
+            </p>
+          </div>
+          <div className="w-10 h-10 bg-rose-50 text-rose-600 rounded-xl flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+        </button>
+      </div>
+
       <div className="bg-white rounded-3xl p-4 md:p-6 shadow-sm border border-slate-100">
-        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-6 border-b border-slate-50 pb-4 gap-4">
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-4 border-b border-slate-50 pb-4 gap-4">
           <h2 className="text-xl font-black text-slate-800 tracking-tight flex items-center gap-2 whitespace-nowrap">
             <RefreshCw className="w-6 h-6 text-blue-500" />
             Riwayat Transfer by SKU
@@ -396,8 +572,19 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
             </select>
 
             <button
+              type="button"
+              onClick={handleExportSkuCSV}
+              disabled={filteredSkuList.length === 0}
+              className="text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-3.5 py-2.5 rounded-xl font-black hover:bg-emerald-100 transition-colors uppercase tracking-wider flex items-center justify-center gap-1.5 w-full md:w-auto cursor-pointer disabled:opacity-50"
+              title="Unduh data riwayat SKU ke file CSV/Excel"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Ekspor CSV
+            </button>
+
+            <button
               onClick={onRefreshOrders}
-              className="col-span-2 md:col-span-1 text-xs bg-blue-50 text-blue-600 px-4 py-2.5 rounded-xl font-bold hover:bg-blue-100 transition-colors uppercase tracking-wider flex items-center justify-center gap-1 w-full md:w-auto cursor-pointer"
+              className="text-xs bg-blue-50 text-blue-600 px-4 py-2.5 rounded-xl font-bold hover:bg-blue-100 transition-colors uppercase tracking-wider flex items-center justify-center gap-1 w-full md:w-auto cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Refresh
@@ -405,11 +592,41 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
           </div>
         </div>
 
+        {/* Quick Status Filter */}
+        <div className="flex flex-wrap items-center gap-2 mb-5">
+          <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 mr-1">Filter Status:</span>
+          {[
+            { id: 'all' as const, label: `Semua (${skuStats.total})` },
+            { id: 'pending' as const, label: `Menunggu Diterima (${skuStats.pending})` },
+            { id: 'matched' as const, label: `Sesuai (${skuStats.matched})` },
+            { id: 'discrepancy' as const, label: `Selisih (${skuStats.discrepancy})` }
+          ].map((btn) => (
+            <button
+              key={btn.id}
+              type="button"
+              onClick={() => setStatusFilter(btn.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors cursor-pointer border ${
+                statusFilter === btn.id
+                  ? btn.id === 'pending'
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                    : btn.id === 'matched'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                      : btn.id === 'discrepancy'
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                        : 'bg-slate-800 text-white border-slate-800 shadow-2xs'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              {btn.label}
+            </button>
+          ))}
+        </div>
+
         {isLoadingOrders ? (
           <div className="py-16 text-center text-sm font-bold text-slate-400 uppercase tracking-widest animate-pulse">
             Menarik data agregasi SKU...
           </div>
-        ) : skuGroupList.length === 0 ? (
+        ) : filteredSkuList.length === 0 ? (
           <div className="p-8 text-center text-slate-400 font-medium bg-white rounded-xl border border-slate-100">
             Tidak ada data untuk filter yang dipilih.
           </div>
@@ -426,7 +643,7 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
             </div>
 
             <div className="flex flex-col lg:gap-0 divide-y-0 lg:divide-y divide-slate-100 text-slate-700">
-              {skuGroupList.map((itemData) => {
+              {filteredSkuList.map((itemData) => {
                 const diff = itemData.qtyTf - itemData.qtyDiterima;
 
                 return (
@@ -484,7 +701,7 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
                         <span>Riwayat Transaksi ({itemData.history.length})</span>
                       </div>
                       <div className="max-h-56 overflow-y-auto custom-scrollbar pr-1 space-y-2.5">
-                        {itemData.history.map((h) => {
+                        {itemData.history.map((h, hIdx) => {
                           const senderPicClean = (h.senderPic || '').toLowerCase().trim();
                           const userPicClean = (user.name || '').toLowerCase().trim();
 
@@ -499,7 +716,7 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
                           const proofUrls = parseLaporanUrls(h.laporanUrl);
 
                           return (
-                            <div key={h.id} className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs hover:shadow-xs transition-shadow">
+                            <div key={`${h.id}-${hIdx}`} className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs hover:shadow-xs transition-shadow">
                               <div className="flex justify-between items-center mb-1.5 pb-1 border-b border-slate-100">
                                 <div className="text-xs text-slate-500 font-bold flex items-center gap-1">
                                   <span>{h.date}</span>
@@ -510,15 +727,22 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => openChatModal(h.id)}
-                                      className={`px-2 py-1 rounded-lg text-[10px] font-black flex items-center gap-1 transition-colors cursor-pointer ${
+                                      className={`px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer ${
                                         (h.commentsCount || 0) > 0
-                                          ? 'bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100'
-                                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                          ? h.chatStatus === 'resolved'
+                                            ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                                            : 'bg-orange-500 text-white hover:bg-orange-600 shadow-xs'
+                                          : 'bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100'
                                       }`}
                                       title="Chat / Komentar Kesalahan Transfer"
                                     >
-                                      <MessageSquare className="w-3 h-3" />
-                                      {(h.commentsCount || 0) > 0 && <span>{h.commentsCount}</span>}
+                                      <MessageSquare className="w-4 h-4 shrink-0" />
+                                      <span>
+                                        Chat
+                                        {(h.commentsCount || 0) > 0
+                                          ? ` (${h.commentsCount})${h.chatStatus === 'resolved' ? ' • Selesai' : ''}`
+                                          : ''}
+                                      </span>
                                     </button>
                                   )}
                                   {canManage && (

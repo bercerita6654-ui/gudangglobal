@@ -57,3 +57,31 @@
   border-color: #6366f1;
   box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2);
 }
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  .surat-jalan-modal-backdrop {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+  .surat-jalan-printable,
+  .surat-jalan-printable * {
+    visibility: visible !important;
+  }
+  .surat-jalan-printable {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

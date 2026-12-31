@@ -1,8 +1,9 @@
-export type NotificationSoundType = 'incoming' | 'received';
+export type NotificationSoundType = 'incoming' | 'received' | 'chat';
 
 const STORAGE_KEY_ENABLED = 'gm_notif_sound_enabled';
 const STORAGE_KEY_INCOMING = 'gm_notif_audio_incoming';
 const STORAGE_KEY_RECEIVED = 'gm_notif_audio_received';
+const STORAGE_KEY_CHAT = 'gm_notif_audio_chat';
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -43,10 +44,15 @@ export function setNotificationSoundEnabled(enabled: boolean): void {
   } catch (e) {}
 }
 
+function getStorageKeyForType(type: NotificationSoundType): string {
+  if (type === 'incoming') return STORAGE_KEY_INCOMING;
+  if (type === 'received') return STORAGE_KEY_RECEIVED;
+  return STORAGE_KEY_CHAT;
+}
+
 export function getCustomNotificationAudio(type: NotificationSoundType): string | null {
   try {
-    const key = type === 'incoming' ? STORAGE_KEY_INCOMING : STORAGE_KEY_RECEIVED;
-    return localStorage.getItem(key);
+    return localStorage.getItem(getStorageKeyForType(type));
   } catch (e) {
     return null;
   }
@@ -54,7 +60,7 @@ export function getCustomNotificationAudio(type: NotificationSoundType): string 
 
 export function setCustomNotificationAudio(type: NotificationSoundType, dataUrl: string | null): void {
   try {
-    const key = type === 'incoming' ? STORAGE_KEY_INCOMING : STORAGE_KEY_RECEIVED;
+    const key = getStorageKeyForType(type);
     if (dataUrl) {
       localStorage.setItem(key, dataUrl);
     } else {
@@ -75,11 +81,16 @@ function playBellChime(type: NotificationSoundType): void {
           { freq: 1318.51, start: 0.13, dur: 0.24 }, // E6
           { freq: 1567.98, start: 0.26, dur: 0.35 } // G6
         ]
-      : [
-          { freq: 783.99, start: 0, dur: 0.14 }, // G5
-          { freq: 1046.5, start: 0.12, dur: 0.2 }, // C6
-          { freq: 1318.51, start: 0.24, dur: 0.36 } // E6
-        ];
+      : type === 'received'
+        ? [
+            { freq: 783.99, start: 0, dur: 0.14 }, // G5
+            { freq: 1046.5, start: 0.12, dur: 0.2 }, // C6
+            { freq: 1318.51, start: 0.24, dur: 0.36 } // E6
+          ]
+        : [
+            { freq: 880, start: 0, dur: 0.12 }, // A5
+            { freq: 1174.66, start: 0.11, dur: 0.24 } // D6
+          ];
 
   notes.forEach((n) => {
     const osc = ctx.createOscillator();
@@ -118,6 +129,12 @@ function speakIndonesian(text: string): void {
   } catch (e) {}
 }
 
+function getDefaultSpokenText(type: NotificationSoundType): string {
+  if (type === 'incoming') return 'Ada barang masuk';
+  if (type === 'received') return 'Sudah diterima';
+  return 'Ada komentar baru';
+}
+
 export function playNotificationSound(type: NotificationSoundType, forcePlay = false): void {
   if (!forcePlay && !isNotificationSoundEnabled()) return;
 
@@ -129,7 +146,7 @@ export function playNotificationSound(type: NotificationSoundType, forcePlay = f
       audio.play().catch(() => {
         playBellChime(type);
         setTimeout(() => {
-          speakIndonesian(type === 'incoming' ? 'Ada barang masuk' : 'Sudah diterima');
+          speakIndonesian(getDefaultSpokenText(type));
         }, 380);
       });
       return;
@@ -138,6 +155,6 @@ export function playNotificationSound(type: NotificationSoundType, forcePlay = f
 
   playBellChime(type);
   setTimeout(() => {
-    speakIndonesian(type === 'incoming' ? 'Ada barang masuk' : 'Sudah diterima');
+    speakIndonesian(getDefaultSpokenText(type));
   }, 380);
 }

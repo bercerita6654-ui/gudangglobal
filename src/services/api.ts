@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { Product, Order, LaporanUrlItem, TransferComment } from '../types';
+import { Product, Order, OrderItem, LaporanUrlItem, TransferComment, ChatResolutionStatus } from '../types';
 
 export const API_URL = "https://script.google.com/macros/s/AKfycbw7r1WzZPKwddIfM88iLEEGnFVYBJD2u4f3NpO33xhS74duAXyuILExIkEiamTNjff-/exec";
 
@@ -209,15 +209,18 @@ export interface ParsedGudangInfo {
   qty?: number;
   totalQty?: number;
   comments: TransferComment[];
+  chatStatus?: ChatResolutionStatus;
+  chatResolvedBy?: string;
+  chatResolvedAt?: string;
 }
 
 export function parseGudangInfo(gudangInfoStr: string | undefined | null): ParsedGudangInfo {
   if (!gudangInfoStr) {
-    return { name: '', items: null, comments: [] };
+    return { name: '', items: null, comments: [], chatStatus: 'open' };
   }
   const str = String(gudangInfoStr).trim();
   if (!str) {
-    return { name: '', items: null, comments: [] };
+    return { name: '', items: null, comments: [], chatStatus: 'open' };
   }
   if (str.startsWith('{')) {
     try {
@@ -227,21 +230,25 @@ export function parseGudangInfo(gudangInfoStr: string | undefined | null): Parse
         items: Array.isArray(p.items) ? p.items : null,
         qty: p.qty,
         totalQty: p.totalQty,
-        comments: Array.isArray(p.comments) ? p.comments : []
+        comments: Array.isArray(p.comments) ? p.comments : [],
+        chatStatus: p.chatStatus === 'resolved' ? 'resolved' : 'open',
+        chatResolvedBy: typeof p.chatResolvedBy === 'string' ? p.chatResolvedBy : undefined,
+        chatResolvedAt: typeof p.chatResolvedAt === 'string' ? p.chatResolvedAt : undefined
       };
     } catch (e) {
-      return { name: str, items: null, comments: [] };
+      return { name: str, items: null, comments: [], chatStatus: 'open' };
     }
   }
-  return { name: str, items: null, comments: [] };
+  return { name: str, items: null, comments: [], chatStatus: 'open' };
 }
 
 export function serializeGudangInfo(info: ParsedGudangInfo): string {
   const hasItems = Array.isArray(info.items);
   const hasQty = info.qty !== undefined;
   const hasComments = Array.isArray(info.comments) && info.comments.length > 0;
+  const hasResolvedStatus = info.chatStatus === 'resolved';
 
-  if (!hasItems && !hasQty && !hasComments) {
+  if (!hasItems && !hasQty && !hasComments && !hasResolvedStatus) {
     return info.name || '';
   }
 
@@ -252,8 +259,82 @@ export function serializeGudangInfo(info: ParsedGudangInfo): string {
   if (hasQty) payload.qty = info.qty;
   if (info.totalQty !== undefined) payload.totalQty = info.totalQty;
   if (hasComments) payload.comments = info.comments;
+  if (hasResolvedStatus) {
+    payload.chatStatus = 'resolved';
+    if (info.chatResolvedBy) payload.chatResolvedBy = info.chatResolvedBy;
+    if (info.chatResolvedAt) payload.chatResolvedAt = info.chatResolvedAt;
+  } else if (hasComments) {
+    payload.chatStatus = 'open';
+  }
 
   return JSON.stringify(payload);
+}
+
+export function parseOrderItems(itemsRaw: Order['items']): OrderItem[] {
+  if (Array.isArray(itemsRaw)) return itemsRaw;
+  if (typeof itemsRaw === 'string') {
+    try {
+      const parsed = JSON.parse(itemsRaw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+  return [];
+}
+
+export type TransferOutcomeStatus = 'pending' | 'matched' | 'discrepancy';
+
+export function getOrderTransferOutcome(order: Order): TransferOutcomeStatus {
+  const st = String(order.status || '').trim().toLowerCase();
+  const isCompleted = st === 'diterima' || st === 'disimpan' || st === 'selesai';
+  if (!isCompleted) return 'pending';
+
+  if (st === 'disimpan') return 'matched';
+
+  const safeItems = parseOrderItems(order.items);
+  const parsed = parseGudangInfo(order.gudangInfo);
+  let receiverItems = parsed.items;
+  if (!receiverItems && parsed.qty !== undefined) {
+    const firstSku = safeItems.length > 0 ? safeItems[0].sku : '-';
+    receiverItems = [{ sku: firstSku, qty: parsed.qty, totalQty: parsed.totalQty }];
+  }
+
+  if (!receiverItems || safeItems.length === 0) return 'matched';
+
+  for (const it of safeItems) {
+    const matched = receiverItems.find((r) => r.sku === it.sku);
+    const rQty = matched ? Number(matched.qty || 0) : 0;
+    const rTotal = matched ? Number(matched.totalQty ?? rQty) : 0;
+    const sQty = Number(it.qty || 0);
+    const sTotal = Number(it.totalQty ?? sQty);
+    if (rQty !== sQty || rTotal !== sTotal) {
+      return 'discrepancy';
+    }
+  }
+
+  return 'matched';
+}
+
+export function exportRowsToCSV(filename: string, headers: string[], rows: (string | number | null | undefined)[][]): void {
+  const escapeCell = (val: string | number | null | undefined) => {
+    const str = val === null || val === undefined ? '' : String(val);
+    if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+  const csvLines = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))];
+  const bom = '\uFEFF';
+  const blob = new Blob([bom + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function parseDateString(dateStr: string | undefined | null): number {

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Order, OrderItem, Role, TransferComment, User } from '../../types';
+import { Order, OrderItem, Role, TransferComment, User, ChatResolutionStatus } from '../../types';
 import { parseGudangInfo, serializeGudangInfo, fetchGAS, API_URL } from '../../services/api';
-import { X, Send, MessageSquare, RefreshCw, Trash2, ArrowRight, AlertTriangle } from 'lucide-react';
+import { X, Send, MessageSquare, RefreshCw, Trash2, ArrowRight, AlertTriangle, CheckCircle2, RotateCcw } from 'lucide-react';
 
 interface TransferChatModalProps {
   orderId: string | null;
@@ -44,11 +44,13 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
     isBarangMasukUser ? 'Balasan / Konfirmasi' : 'Kesalahan Transfer Barang Masuk'
   );
   const [isSending, setIsSending] = useState(false);
+  const [isTogglingStatus, setIsTogglingStatus] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const parsedInfo = parseGudangInfo(order?.gudangInfo);
   const comments = [...parsedInfo.comments].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  const chatStatus: ChatResolutionStatus = parsedInfo.chatStatus === 'resolved' ? 'resolved' : 'open';
 
   useEffect(() => {
     if (orderId) {
@@ -84,8 +86,8 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
 
   const senderPic = order.note ? order.note.split('-')[0].trim() : '-';
 
-  const saveCommentsToServer = async (
-    nextCommentsBuilder: (latestComments: TransferComment[], latestInfoName: string, latestItems: any[] | null, latestQty?: number, latestTotalQty?: number) => TransferComment[]
+  const saveGudangStateToServer = async (
+    updater: (latestParsed: ReturnType<typeof parseGudangInfo>) => ReturnType<typeof parseGudangInfo>
   ) => {
     // Fetch latest order snapshot from server first to avoid overwriting concurrent comments
     let latestOrder = order;
@@ -101,21 +103,8 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
     }
 
     const latestParsed = parseGudangInfo(latestOrder.gudangInfo);
-    const updatedComments = nextCommentsBuilder(
-      latestParsed.comments,
-      latestParsed.name,
-      latestParsed.items,
-      latestParsed.qty,
-      latestParsed.totalQty
-    );
-
-    const updatedGudangInfo = serializeGudangInfo({
-      name: latestParsed.name,
-      items: latestParsed.items,
-      qty: latestParsed.qty,
-      totalQty: latestParsed.totalQty,
-      comments: updatedComments
-    });
+    const nextParsed = updater(latestParsed);
+    const updatedGudangInfo = serializeGudangInfo(nextParsed);
 
     await fetchGAS({
       action: 'update_order',
@@ -158,10 +147,14 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
       timestamp: Date.now()
     };
 
+    const shouldReopen = chatStatus === 'resolved' && !issueType.includes('Balasan');
+    const nextStatus: ChatResolutionStatus = shouldReopen ? 'open' : chatStatus;
+
     // Optimistic local update
     const optimisticGudangInfo = serializeGudangInfo({
       ...parsedInfo,
-      comments: [...parsedInfo.comments, newComment]
+      comments: [...parsedInfo.comments, newComment],
+      chatStatus: nextStatus
     });
     onOrderUpdated({
       ...order,
@@ -171,15 +164,60 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
     setIsSending(true);
 
     try {
-      await saveCommentsToServer((latestComments) => {
-        if (latestComments.some((c) => c.id === newComment.id)) return latestComments;
-        return [...latestComments, newComment];
+      await saveGudangStateToServer((latest) => {
+        const nextComments = latest.comments.some((c) => c.id === newComment.id)
+          ? latest.comments
+          : [...latest.comments, newComment];
+        const reopen = latest.chatStatus === 'resolved' && !issueType.includes('Balasan');
+        return {
+          ...latest,
+          comments: nextComments,
+          chatStatus: reopen ? 'open' : latest.chatStatus
+        };
       });
       onRefreshOrders();
     } catch (err: any) {
       showAlert('warning', 'Gagal Mengirim Komentar', 'Terjadi kesalahan saat menyimpan komentar: ' + (err.message || ''));
     } finally {
       setIsSending(false);
+    }
+  };
+
+  const handleToggleResolutionStatus = async () => {
+    if (isTogglingStatus) return;
+    const nextStatus: ChatResolutionStatus = chatStatus === 'resolved' ? 'open' : 'resolved';
+    const resolvedAt = new Date().toLocaleString('id-ID', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+
+    const optimisticGudangInfo = serializeGudangInfo({
+      ...parsedInfo,
+      chatStatus: nextStatus,
+      chatResolvedBy: nextStatus === 'resolved' ? user.name || 'User' : undefined,
+      chatResolvedAt: nextStatus === 'resolved' ? resolvedAt : undefined
+    });
+    onOrderUpdated({
+      ...order,
+      gudangInfo: optimisticGudangInfo
+    });
+
+    setIsTogglingStatus(true);
+    try {
+      await saveGudangStateToServer((latest) => ({
+        ...latest,
+        chatStatus: nextStatus,
+        chatResolvedBy: nextStatus === 'resolved' ? user.name || 'User' : undefined,
+        chatResolvedAt: nextStatus === 'resolved' ? resolvedAt : undefined
+      }));
+      onRefreshOrders();
+    } catch (err: any) {
+      showAlert('warning', 'Gagal Mengubah Status', 'Gagal menyimpan status penyelesaian: ' + (err.message || ''));
+    } finally {
+      setIsTogglingStatus(false);
     }
   };
 
@@ -205,7 +243,10 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
     });
 
     try {
-      await saveCommentsToServer((latestComments) => latestComments.filter((c) => c.id !== commentId));
+      await saveGudangStateToServer((latest) => ({
+        ...latest,
+        comments: latest.comments.filter((c) => c.id !== commentId)
+      }));
       onRefreshOrders();
     } catch (err: any) {
       showAlert('warning', 'Gagal Menghapus', 'Gagal menghapus komentar: ' + (err.message || ''));
@@ -245,6 +286,17 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
                   <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-100">
                     #{order.id}
                   </span>
+                  {comments.length > 0 && (
+                    <span
+                      className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-lg border ${
+                        chatStatus === 'resolved'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      {chatStatus === 'resolved' ? 'Selesai' : 'Belum Selesai'}
+                    </span>
+                  )}
                 </h3>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 mt-1 font-medium">
                   <span className="font-bold text-orange-600">{order.customer.phone}</span>
@@ -254,10 +306,41 @@ export const TransferChatModal: React.FC<TransferChatModalProps> = ({
                   <span className="text-slate-300">•</span>
                   <span className="text-[11px] text-slate-400">{order.date}</span>
                 </div>
+                {chatStatus === 'resolved' && parsedInfo.chatResolvedBy && (
+                  <p className="text-[11px] text-emerald-700 font-bold mt-1">
+                    Ditandai selesai oleh {parsedInfo.chatResolvedBy}
+                    {parsedInfo.chatResolvedAt ? ` (${parsedInfo.chatResolvedAt})` : ''}
+                  </p>
+                )}
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {comments.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isTogglingStatus}
+                  onClick={handleToggleResolutionStatus}
+                  className={`px-3 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer border shadow-2xs disabled:opacity-50 ${
+                    chatStatus === 'resolved'
+                      ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+                      : 'bg-emerald-500 text-white border-emerald-500 hover:bg-emerald-600'
+                  }`}
+                  title={chatStatus === 'resolved' ? 'Buka kembali status masalah' : 'Tandai masalah sudah selesai'}
+                >
+                  {chatStatus === 'resolved' ? (
+                    <>
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Buka Kembali</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Tandai Selesai</span>
+                    </>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleManualSync}

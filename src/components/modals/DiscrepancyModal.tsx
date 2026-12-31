@@ -69,12 +69,12 @@ export const DiscrepancyModal: React.FC<DiscrepancyModalProps> = ({
 
           <div className="space-y-3">
             {problemHistory.length > 0 ? (
-              problemHistory.map((h) => {
+              problemHistory.map((h, hIdx) => {
                 const hDiff = h.qtyTf - h.qtyDiterima;
                 const hDiffText = hDiff > 0 ? `Kurang ${hDiff}` : `Lebih ${Math.abs(hDiff)}`;
 
                 return (
-                  <div key={h.id} className="bg-white border border-rose-200 rounded-xl p-3 shadow-sm">
+                  <div key={`${h.id}-${hIdx}`} className="bg-white border border-rose-200 rounded-xl p-3 shadow-sm">
                     <div className="flex justify-between items-start mb-2">
                       <div
                         onClick={() => {
@@ -106,9 +106,9 @@ export const DiscrepancyModal: React.FC<DiscrepancyModalProps> = ({
                               onClose();
                               onOpenChatModal(h.id);
                             }}
-                            className="px-2 py-1 bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer transition-colors"
+                            className="px-3 py-1.5 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
                           >
-                            <MessageSquare className="w-3 h-3" />
+                            <MessageSquare className="w-4 h-4 shrink-0" />
                             Chat
                           </button>
                         )}
