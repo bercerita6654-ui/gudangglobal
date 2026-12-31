@@ -1,7 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { User, Role, Order } from '../types';
-import { isUserInGroup } from '../services/api';
-import { Box, Bell, Info } from 'lucide-react';
+import { isUserInGroup, parseGudangInfo } from '../services/api';
+import {
+  isNotificationSoundEnabled,
+  setNotificationSoundEnabled,
+  getCustomNotificationAudio,
+  setCustomNotificationAudio,
+  playNotificationSound,
+  unlockNotificationAudio
+} from '../services/notificationSound';
+import { Box, Bell, Info, MessageSquare, Volume2, VolumeX, Play, Upload, RotateCcw } from 'lucide-react';
 
 interface HeaderProps {
   user: User;
@@ -23,10 +31,40 @@ export const Header: React.FC<HeaderProps> = ({
   onSelectOrderFromNotif
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
+  const [soundMenuOpen, setSoundMenuOpen] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => isNotificationSoundEnabled());
+  const [hasCustomIncoming, setHasCustomIncoming] = useState(() => Boolean(getCustomNotificationAudio('incoming')));
+  const [hasCustomReceived, setHasCustomReceived] = useState(() => Boolean(getCustomNotificationAudio('received')));
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const soundDropdownRef = useRef<HTMLDivElement>(null);
 
   const isServer = role === 'server';
   const myArea = String(user.phone).toLowerCase();
+
+  const totalChatCount = useMemo(() => {
+    let count = 0;
+    const userArea = String(user.phone || '').toLowerCase();
+    const userName = String(user.name || '').toLowerCase();
+    orders.forEach((o) => {
+      if (!o || o.customer?.name !== 'INTERNAL_TRANSFER') return;
+      if (!isServer) {
+        const target = String(o.customer.address || '').toLowerCase();
+        const sender = String(o.customer.phone || '').toLowerCase();
+        const note = String(o.note || '').toLowerCase();
+        const visible =
+          isUserInGroup(userArea, target) ||
+          isUserInGroup(userArea, sender) ||
+          isUserInGroup(userName, target) ||
+          isUserInGroup(userName, sender) ||
+          (userArea.length >= 3 && note.includes(userArea)) ||
+          (userName.length >= 3 && note.includes(userName));
+        if (!visible) return;
+      }
+      const parsed = parseGudangInfo(o.gudangInfo);
+      count += parsed.comments.length;
+    });
+    return count;
+  }, [orders, isServer, user]);
 
   // Find incoming transfers for user's area
   const pendingTransfers: Order[] = [];
@@ -52,10 +90,41 @@ export const Header: React.FC<HeaderProps> = ({
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setNotifOpen(false);
       }
+      if (soundDropdownRef.current && !soundDropdownRef.current.contains(event.target as Node)) {
+        setSoundMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  const handleToggleSound = () => {
+    unlockNotificationAudio();
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    setNotificationSoundEnabled(next);
+  };
+
+  const handleUploadCustomAudio = (type: 'incoming' | 'received', file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCustomNotificationAudio(type, reader.result);
+        if (type === 'incoming') setHasCustomIncoming(true);
+        else setHasCustomReceived(true);
+        playNotificationSound(type, true);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleResetCustomAudio = (type: 'incoming' | 'received') => {
+    setCustomNotificationAudio(type, null);
+    if (type === 'incoming') setHasCustomIncoming(false);
+    else setHasCustomReceived(false);
+  };
 
   const handleNotifClick = (orderId: string) => {
     setNotifOpen(false);
@@ -113,6 +182,25 @@ export const Header: React.FC<HeaderProps> = ({
               Riwayat by SKU
             </button>
 
+            <button
+              onClick={() => setActiveView('chat-kesalahan')}
+              className={`whitespace-nowrap px-4 py-2.5 rounded-xl font-bold text-[11px] uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-1.5 ${
+                activeView === 'chat-kesalahan' ? 'bg-blue-600 text-white shadow-md' : 'bg-transparent text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Chat Kesalahan</span>
+              {totalChatCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
+                    activeView === 'chat-kesalahan' ? 'bg-white text-blue-600' : 'bg-orange-100 text-orange-700'
+                  }`}
+                >
+                  {totalChatCount}
+                </span>
+              )}
+            </button>
+
             {role === 'server' && (
               <button
                 onClick={() => setActiveView('upload-gambar')}
@@ -125,8 +213,131 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {/* Notifikasi & Keluar */}
+          {/* Notifikasi, Suara & Keluar */}
           <div className="flex items-center gap-2 border-l border-slate-200 pl-3 ml-2 shrink-0">
+            {/* Sound Notification Control */}
+            <div className="relative" ref={soundDropdownRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockNotificationAudio();
+                  setSoundMenuOpen(!soundMenuOpen);
+                }}
+                title={soundEnabled ? 'Pengaturan Suara Notifikasi (Aktif)' : 'Suara Notifikasi Nonaktif'}
+                className={`relative p-2.5 rounded-xl transition-colors cursor-pointer ${
+                  soundEnabled
+                    ? 'bg-orange-50 text-orange-600 hover:bg-orange-100'
+                    : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
+                }`}
+              >
+                {soundEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+              </button>
+
+              {soundMenuOpen && (
+                <div className="absolute right-0 mt-3 w-[300px] sm:w-[330px] bg-white rounded-2xl shadow-2xl border border-slate-100 z-50 p-4 space-y-3">
+                  <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
+                    <span className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                      <Volume2 className="w-4 h-4 text-orange-500" />
+                      Suara Notifikasi
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleToggleSound}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer transition-colors ${
+                        soundEnabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {soundEnabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                  </div>
+
+                  {/* Sound 1: Ada barang masuk */}
+                  <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">1. Ada Barang Masuk</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          unlockNotificationAudio();
+                          playNotificationSound('incoming', true);
+                        }}
+                        className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" /> Tes
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <label className="flex-1 px-2 py-1.5 bg-white border border-slate-200 hover:border-orange-300 rounded-lg text-[10px] font-bold text-slate-600 flex items-center justify-center gap-1 cursor-pointer">
+                        <Upload className="w-3 h-3" />
+                        <span>{hasCustomIncoming ? 'Ganti Audio' : 'Unggah Audio Sendiri'}</span>
+                        <input
+                          type="file"
+                          accept="audio/*"
+                          onChange={(e) => {
+                            handleUploadCustomAudio('incoming', e.target.files?.[0]);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                      {hasCustomIncoming && (
+                        <button
+                          type="button"
+                          onClick={() => handleResetCustomAudio('incoming')}
+                          title="Kembali ke suara bawaan"
+                          className="p-1.5 bg-white border border-slate-200 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Sound 2: Sudah diterima */}
+                  <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">2. Sudah Diterima</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          unlockNotificationAudio();
+                          playNotificationSound('received', true);
+                        }}
+                        className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" /> Tes
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <label className="flex-1 px-2 py-1.5 bg-white border border-slate-200 hover:border-orange-300 rounded-lg text-[10px] font-bold text-slate-600 flex items-center justify-center gap-1 cursor-pointer">
+                        <Upload className="w-3 h-3" />
+                        <span>{hasCustomReceived ? 'Ganti Audio' : 'Unggah Audio Sendiri'}</span>
+                        <input
+                          type="file"
+                          accept="audio/*"
+                          onChange={(e) => {
+                            handleUploadCustomAudio('received', e.target.files?.[0]);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                      {hasCustomReceived && (
+                        <button
+                          type="button"
+                          onClick={() => handleResetCustomAudio('received')}
+                          title="Kembali ke suara bawaan"
+                          className="p-1.5 bg-white border border-slate-200 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="relative" ref={dropdownRef}>
               <button
                 onClick={() => setNotifOpen(!notifOpen)}

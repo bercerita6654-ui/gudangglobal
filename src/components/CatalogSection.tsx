@@ -1,8 +1,8 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { Product, TransferCartItem, User } from '../types';
-import { formatRupiah, resizeImageFile, fetchGAS } from '../services/api';
+import { Product, TransferCartItem, TransferPhotoItem, User } from '../types';
+import { formatRupiah, resizeImageFile, fetchGAS, getDriveId } from '../services/api';
 import { appendSpreadsheetValues } from '../services/googleWorkspace';
-import { Box, Search, Plus, Trash2, RefreshCw, CheckCircle2, ZoomIn } from 'lucide-react';
+import { Box, Search, Plus, Trash2, RefreshCw, CheckCircle2, ZoomIn, Camera, X } from 'lucide-react';
 
 interface CatalogSectionProps {
   user: User;
@@ -102,7 +102,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
             'Lantai 2': 0,
             'Lantai 3': 0
           },
-          note: ''
+          note: '',
+          photos: []
         }
       ];
     });
@@ -147,7 +148,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
               'Lantai 2': 0,
               'Lantai 3': 0
             },
-            note: ''
+            note: '',
+            photos: []
           });
           addedCount++;
         } else {
@@ -198,11 +200,73 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
     });
   };
 
+  const handleAddItemPhotos = (index: number, fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    const validPhotos: TransferPhotoItem[] = [];
+    let hasOversized = false;
+
+    files.forEach((file) => {
+      if (file.size > 2 * 1024 * 1024) {
+        hasOversized = true;
+      } else {
+        validPhotos.push({
+          file,
+          preview: URL.createObjectURL(file)
+        });
+      }
+    });
+
+    if (hasOversized) {
+      showAlert('warning', 'File Terlalu Besar', 'Maksimal ukuran tiap foto adalah 2MB. Foto melebihi 2MB dilewati.');
+    }
+
+    if (validPhotos.length === 0) return;
+
+    setTransferCart((prev) => {
+      const updated = [...prev];
+      const currentPhotos = updated[index]?.photos || [];
+      updated[index] = {
+        ...updated[index],
+        photos: [...currentPhotos, ...validPhotos]
+      };
+      return updated;
+    });
+  };
+
+  const handleRemoveItemPhoto = (itemIndex: number, photoIndex: number) => {
+    setTransferCart((prev) => {
+      const updated = [...prev];
+      const currentPhotos = [...(updated[itemIndex]?.photos || [])];
+      const removed = currentPhotos[photoIndex];
+      if (removed?.preview) {
+        URL.revokeObjectURL(removed.preview);
+      }
+      currentPhotos.splice(photoIndex, 1);
+      updated[itemIndex] = {
+        ...updated[itemIndex],
+        photos: currentPhotos
+      };
+      return updated;
+    });
+  };
+
   const removeCartItem = (index: number) => {
-    setTransferCart((prev) => prev.filter((_, i) => i !== index));
+    setTransferCart((prev) => {
+      const target = prev[index];
+      target?.photos?.forEach((p) => {
+        if (p.preview) URL.revokeObjectURL(p.preview);
+      });
+      return prev.filter((_, i) => i !== index);
+    });
   };
 
   const clearCart = () => {
+    transferCart.forEach((item) => {
+      item.photos?.forEach((p) => {
+        if (p.preview) URL.revokeObjectURL(p.preview);
+      });
+    });
     setTransferCart([]);
     setSelectedProofFiles([]);
     showAlert('success', 'Daftar Dikosongkan', 'Seluruh isi daftar keranjang transfer telah dikosongkan.');
@@ -239,6 +303,16 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
       }
     }
 
+    for (let i = 0; i < transferCart.length; i++) {
+      const photos = transferCart[i].photos || [];
+      for (let p = 0; p < photos.length; p++) {
+        if (photos[p].file.size > 2 * 1024 * 1024) {
+          showAlert('warning', 'File Terlalu Besar', `Maksimal ukuran tiap foto pada SKU ${transferCart[i].sku} adalah 2MB.`);
+          return;
+        }
+      }
+    }
+
     for (let f = 0; f < selectedProofFiles.length; f++) {
       if (selectedProofFiles[f].size > 2 * 1024 * 1024) {
         showAlert('warning', 'File Terlalu Besar', 'Maksimal ukuran tiap foto bukti adalah 2MB.');
@@ -250,10 +324,76 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
     setSubmitProgressText('MEMPROSES...');
 
     try {
-      // 1. Upload proof files sequentially
+      // 1. Upload per-TF item photos & any global proof files sequentially
+      const itemPhotoUrlsMap: Record<string, string[]> = {};
+      const totalItemPhotos = transferCart.reduce((sum, it) => sum + (it.photos?.length || 0), 0);
+      const totalPhotosCount = totalItemPhotos + selectedProofFiles.length;
+      let uploadedPhotoIdx = 0;
+
+      const extractUploadedUrl = (upRes: any): string | null => {
+        if (!upRes) return null;
+        const returnedUrl =
+          upRes.url ||
+          upRes.fileUrl ||
+          upRes.link ||
+          upRes.webViewLink ||
+          upRes.webContentLink ||
+          upRes.data?.url ||
+          upRes.data?.fileUrl ||
+          (typeof upRes.data === 'string' ? upRes.data : null);
+        const returnedDriveId =
+          upRes.driveId ||
+          upRes.id ||
+          upRes.fileId ||
+          upRes.data?.driveId ||
+          upRes.data?.id ||
+          upRes.data?.fileId ||
+          (returnedUrl ? getDriveId(returnedUrl) : null);
+        if (returnedUrl && !String(returnedUrl).includes('upload_success')) {
+          return returnedUrl;
+        }
+        if (returnedDriveId) {
+          return `https://drive.google.com/file/d/${returnedDriveId}/view`;
+        }
+        return null;
+      };
+
+      for (let i = 0; i < transferCart.length; i++) {
+        const cartItem = transferCart[i];
+        const photos = cartItem.photos || [];
+        if (photos.length === 0) continue;
+
+        itemPhotoUrlsMap[cartItem.sku] = [];
+        for (let j = 0; j < photos.length; j++) {
+          uploadedPhotoIdx++;
+          setSubmitProgressText(`MENGUNGGAH FOTO (${uploadedPhotoIdx}/${totalPhotosCount})...`);
+          const file = photos[j].file;
+          try {
+            const { mimeType, base64 } = await resizeImageFile(file, 600);
+            const safeSkuFile = cartItem.sku.replace(/[^a-zA-Z0-9_-]/g, '');
+            const upRes = await fetchGAS({
+              action: 'upload_image',
+              filename: `TF_${safeSkuFile}_${Date.now()}_${j}.png`,
+              mimeType,
+              base64,
+              data: base64,
+              file: base64
+            });
+
+            const finalUrl = extractUploadedUrl(upRes);
+            if (finalUrl) {
+              itemPhotoUrlsMap[cartItem.sku].push(finalUrl);
+            }
+          } catch (e) {
+            console.error('Error uploading per-TF photo:', e);
+          }
+        }
+      }
+
       const validUrls: string[] = [];
       for (let i = 0; i < selectedProofFiles.length; i++) {
-        setSubmitProgressText(`MENGUNGGAH BUKTI (${i + 1}/${selectedProofFiles.length})...`);
+        uploadedPhotoIdx++;
+        setSubmitProgressText(`MENGUNGGAH FOTO (${uploadedPhotoIdx}/${totalPhotosCount})...`);
         const file = selectedProofFiles[i];
         try {
           const { mimeType, base64 } = await resizeImageFile(file, 600);
@@ -266,13 +406,9 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
             file: base64
           });
 
-          if (upRes) {
-            const returnedUrl = upRes.url || upRes.fileUrl || upRes.link || (typeof upRes.data === 'string' ? upRes.data : null);
-            if (returnedUrl) {
-              validUrls.push(returnedUrl);
-            } else if (upRes.status === 'success' || upRes.result === 'success') {
-              validUrls.push('https://drive.google.com/file/d/upload_success/view');
-            }
+          const finalUrl = extractUploadedUrl(upRes);
+          if (finalUrl) {
+            validUrls.push(finalUrl);
           }
         } catch (e) {
           console.error('Error uploading proof image:', e);
@@ -313,13 +449,20 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
       }).catch((e) => console.warn('GAS append_barang_masuk warning:', e));
 
       // 3. Group items by destination
-      const groupedOrders: Record<string, { items: any[]; notes: string[] }> = {};
+      const groupedOrders: Record<
+        string,
+        { items: any[]; notes: string[]; proofs: { area: string; uploader: string; sku?: string; url: string }[] }
+      > = {};
       for (let i = 0; i < transferCart.length; i++) {
         const item = transferCart[i];
+        const uploadedItemUrls = itemPhotoUrlsMap[item.sku] || [];
+        const firstPhotoUrl = uploadedItemUrls[0];
+        const firstPhotoDriveId = firstPhotoUrl ? getDriveId(firstPhotoUrl) || undefined : undefined;
+
         for (const dest in item.dest) {
           const destQty = item.dest[dest as keyof TransferCartItem['dest']] || 0;
           if (destQty > 0) {
-            if (!groupedOrders[dest]) groupedOrders[dest] = { items: [], notes: [] };
+            if (!groupedOrders[dest]) groupedOrders[dest] = { items: [], notes: [], proofs: [] };
             groupedOrders[dest].items.push({
               sku: item.sku,
               name: item.name,
@@ -327,14 +470,24 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
               qty: destQty,
               unit: item.unit,
               totalQty: destQty,
-              price: 0
+              price: 0,
+              ...(firstPhotoUrl ? { img: firstPhotoUrl } : {}),
+              ...(firstPhotoDriveId ? { driveId: firstPhotoDriveId } : {})
             });
             if (item.note) groupedOrders[dest].notes.push(item.note);
+            uploadedItemUrls.forEach((url) => {
+              groupedOrders[dest].proofs.push({
+                area: `${user.phone} (${item.sku})`,
+                uploader: user.name,
+                sku: item.sku,
+                url
+              });
+            });
           }
         }
       }
 
-      // 3. Create order per destination
+      // 4. Create order per destination
       const promises: Promise<any>[] = [];
       for (const destName in groupedOrders) {
         const group = groupedOrders[destName];
@@ -346,28 +499,48 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
 
         const transferOrderId = `TF-${destName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}-${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
+        const combinedProofs = [
+          ...group.proofs,
+          ...validUrls.map((url) => ({ area: user.phone, uploader: user.name, url }))
+        ];
+
+        const orderDateStr = new Date().toLocaleString('id-ID');
+        const customerStr = JSON.stringify({ name: 'INTERNAL_TRANSFER', phone: user.phone, address: destName });
+        const itemsStr = JSON.stringify(group.items);
+        const gudangInfoStr =
+          destName === 'Barang Masuk' || destName === 'Gudang Piranha' || destName === 'Toko'
+            ? `${user.name} (Disimpan)`
+            : '';
+        const laporanUrlStr = combinedProofs.length > 0 ? JSON.stringify(combinedProofs) : '';
+
         const orderData = {
           action: 'create_order',
           id: transferOrderId,
-          date: new Date().toLocaleString('id-ID'),
-          customer: JSON.stringify({ name: 'INTERNAL_TRANSFER', phone: user.phone, address: destName }),
-          items: JSON.stringify(group.items),
+          date: orderDateStr,
+          customer: customerStr,
+          items: itemsStr,
           totalAmount: 0,
           status: initialStatus,
           note: finalNote,
-          gudangInfo: destName === 'Barang Masuk' || destName === 'Gudang Piranha' || destName === 'Toko' ? `${user.name} (Disimpan)` : ''
+          gudangInfo: gudangInfoStr,
+          ...(laporanUrlStr ? { laporanUrl: laporanUrlStr } : {})
         };
 
         let req = fetchGAS(orderData);
 
-        if (validUrls.length > 0) {
+        if (combinedProofs.length > 0) {
           req = req.then(() => {
-            const laporanData = validUrls.map((url) => ({ area: user.phone, url }));
             return fetchGAS({
               action: 'update_order',
               id: transferOrderId,
+              date: orderDateStr,
+              customer: customerStr,
+              items: itemsStr,
+              totalAmount: 0,
               status: initialStatus,
-              laporanUrl: JSON.stringify(laporanData)
+              note: finalNote,
+              gudangInfo: gudangInfoStr,
+              laporanUrl: laporanUrlStr
             });
           });
         }
@@ -376,6 +549,11 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
 
       await Promise.all(promises);
 
+      transferCart.forEach((item) => {
+        item.photos?.forEach((p) => {
+          if (p.preview) URL.revokeObjectURL(p.preview);
+        });
+      });
       setTransferCart([]);
       setSelectedProofFiles([]);
       showAlert('success', 'Berhasil Terkirim', 'Semua barang dalam daftar telah didistribusikan ke lokasi masing-masing.');
@@ -495,7 +673,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                                 'Lantai 2': 0,
                                 'Lantai 3': 0
                               },
-                              note: ''
+                              note: '',
+                              photos: []
                             });
                           }
                         });
@@ -549,7 +728,7 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
               </div>
 
               <div className="overflow-x-auto custom-scrollbar pb-2 max-h-[50vh]">
-                <table className="w-full text-left text-xs border-collapse min-w-[1150px]">
+                <table className="w-full text-left text-xs border-collapse min-w-[1280px]">
                   <thead className="bg-slate-50 text-slate-500 uppercase text-[8px] font-black tracking-widest sticky top-0 z-10 shadow-sm">
                     <tr>
                       <th className="p-2 border-b border-slate-200 rounded-tl-lg min-w-[150px] bg-slate-50">SKU & Produk</th>
@@ -565,6 +744,7 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                       <th className="p-2 border-b border-slate-200 w-24 text-center bg-slate-50 text-blue-600 text-[14px]" style={{ fontSize: '14px' }}>Lt 2</th>
                       <th className="p-2 border-b border-slate-200 text-center bg-slate-50 text-blue-600 text-[14px]" style={{ fontSize: '14px', width: '102.9961px' }}>Lt 3</th>
                       <th className="p-2 border-b border-slate-200 min-w-[100px] bg-slate-50 text-center text-[12px]" style={{ fontSize: '12px', textAlign: 'center' }}>Catatan</th>
+                      <th className="p-2 border-b border-slate-200 min-w-[130px] bg-slate-50 text-center text-[12px]" style={{ fontSize: '12px', textAlign: 'center' }}>Foto (Opsional)</th>
                       <th className="p-2 border-b border-slate-200 w-12 text-center rounded-tr-lg bg-slate-50">Hapus</th>
                     </tr>
                   </thead>
@@ -655,6 +835,52 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                             placeholder="Catatan..."
                             className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-md text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none"
                           />
+                        </td>
+                        <td className="p-2 border-b border-slate-100 align-top">
+                          <div className="flex flex-col items-center gap-1.5">
+                            <label
+                              className="w-full px-2 py-1.5 bg-slate-50 hover:bg-orange-50 text-slate-600 hover:text-orange-600 border border-dashed border-slate-300 hover:border-orange-300 rounded-md text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                              title="Tambah foto opsional untuk TF ini (maks 2MB/foto)"
+                            >
+                              <Camera className="w-3.5 h-3.5 shrink-0" />
+                              <span>+ Foto</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                onChange={(e) => {
+                                  handleAddItemPhotos(index, e.target.files);
+                                  e.target.value = '';
+                                }}
+                                className="hidden"
+                              />
+                            </label>
+                            {item.photos && item.photos.length > 0 && (
+                              <div className="flex flex-wrap justify-center gap-1.5 w-full">
+                                {item.photos.map((photo, pIdx) => (
+                                  <div
+                                    key={pIdx}
+                                    className="relative w-9 h-9 rounded-md border border-slate-200 overflow-hidden bg-slate-100 group/thumb"
+                                  >
+                                    <img
+                                      src={photo.preview}
+                                      alt={`Foto ${item.sku}`}
+                                      onClick={() => openImageZoom(photo.preview)}
+                                      className="w-full h-full object-cover cursor-zoom-in"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveItemPhoto(index, pIdx)}
+                                      className="absolute top-0 right-0 bg-rose-600 text-white rounded-bl-md p-0.5 hover:bg-rose-700 cursor-pointer shadow-xs"
+                                      title="Hapus foto"
+                                    >
+                                      <X className="w-2.5 h-2.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className="p-2 border-b border-slate-100 text-center align-top">
                           <button

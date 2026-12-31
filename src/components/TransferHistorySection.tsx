@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, Role, Order, OrderItem } from '../types';
-import { isUserInGroup, getStandardArea, getDriveId, parseLaporanUrls, fetchWarehouseAccounts, WarehouseAccount, parseDateString } from '../services/api';
-import { RefreshCw, Search, ArrowRight, CheckCircle2, Clock, Box, Eye, ImageIcon, Layers, Filter } from 'lucide-react';
+import { isUserInGroup, getStandardArea, getDriveId, parseLaporanUrls, parseGudangInfo, fetchWarehouseAccounts, WarehouseAccount, parseDateString } from '../services/api';
+import { RefreshCw, Search, ArrowRight, CheckCircle2, Clock, Box, Eye, ImageIcon, Layers, Filter, Edit3, MessageSquare } from 'lucide-react';
 
 interface TransferHistorySectionProps {
   user: User;
@@ -11,6 +11,8 @@ interface TransferHistorySectionProps {
   onRefreshOrders: () => void;
   openReceiveModal: (orderIds: string[]) => void;
   openOrderDetail: (order: Order) => void;
+  openEditOrderModal?: (orderId: string) => void;
+  openChatModal?: (orderId: string) => void;
   openImageZoom: (src: string, driveId?: string) => void;
   initialSearch?: string;
 }
@@ -23,6 +25,8 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
   onRefreshOrders,
   openReceiveModal,
   openOrderDetail,
+  openEditOrderModal,
+  openChatModal,
   openImageZoom,
   initialSearch = ''
 }) => {
@@ -174,14 +178,13 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
       if (teamUserFilter) {
         const uLower = teamUserFilter.toLowerCase().trim();
         const noteStr = String(o.note || '').toLowerCase();
-        let infoStr = String(o.gudangInfo || '').toLowerCase();
-
-        if (o.gudangInfo && o.gudangInfo.startsWith('{')) {
-          try {
-            const p = JSON.parse(o.gudangInfo);
-            if (p.name) infoStr += ' ' + String(p.name).toLowerCase();
-          } catch (e) {}
-        }
+        const parsedGudang = parseGudangInfo(o.gudangInfo);
+        const infoStr = [
+          parsedGudang.name,
+          ...parsedGudang.comments.map((c) => c.username)
+        ]
+          .join(' ')
+          .toLowerCase();
 
         const senderStr = String(o.customer?.phone || '').toLowerCase();
         const targetStr = String(o.customer?.address || '').toLowerCase();
@@ -212,7 +215,7 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
 
       return true;
     });
-  }, [orders, isServer, myArea, timeFilter, locFilter, teamUserFilter, searchFilter]);
+  }, [orders, isServer, user, myArea, timeFilter, locFilter, teamUserFilter, searchFilter]);
 
   // Reversed for latest first
   const reversedTransfers = useMemo(() => {
@@ -461,27 +464,35 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
                 isReceiver = isUserInGroup(myArea, target);
               }
 
-              const proofUrls = parseLaporanUrls(o.laporanUrl);
-
-              let receiverInfoName = '';
-              let receiverItems: any[] | null = null;
-
-              if (o.gudangInfo) {
-                if (o.gudangInfo.indexOf('{') === 0) {
-                  try {
-                    const p = JSON.parse(o.gudangInfo);
-                    receiverInfoName = p.name || '';
-                    if (p.items) {
-                      receiverItems = p.items;
-                    } else if (p.qty !== undefined) {
-                      const firstSku = safeItems.length > 0 ? safeItems[0].sku : '-';
-                      receiverItems = [{ sku: firstSku, qty: p.qty, totalQty: p.totalQty }];
-                    }
-                  } catch (e) {}
-                } else {
-                  receiverInfoName = o.gudangInfo;
+              const baseProofUrls = parseLaporanUrls(o.laporanUrl);
+              const proofUrls = [...baseProofUrls];
+              safeItems.forEach((it) => {
+                const itUrl = it.driveId
+                  ? `https://drive.google.com/file/d/${it.driveId}/view`
+                  : it.img && !String(it.img).includes('placehold.co')
+                    ? it.img
+                    : '';
+                if (itUrl) {
+                  const itDriveId = getDriveId(itUrl);
+                  const alreadyExists = proofUrls.some((p) => p.url === itUrl || (itDriveId && getDriveId(p.url) === itDriveId));
+                  if (!alreadyExists) {
+                    proofUrls.push({ area: `${o.customer.phone} (${it.sku || '-'})`, sku: it.sku, url: itUrl });
+                  }
                 }
+              });
+
+              const parsedGudang = parseGudangInfo(o.gudangInfo);
+              const receiverInfoName = parsedGudang.name;
+              let receiverItems: any[] | null = parsedGudang.items;
+              if (!receiverItems && parsedGudang.qty !== undefined) {
+                const firstSku = safeItems.length > 0 ? safeItems[0].sku : '-';
+                receiverItems = [{ sku: firstSku, qty: parsedGudang.qty, totalQty: parsedGudang.totalQty }];
               }
+              const orderComments = parsedGudang.comments;
+              const latestComment =
+                orderComments.length > 0
+                  ? [...orderComments].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))[orderComments.length - 1]
+                  : null;
 
               const isChecked = selectedReceiveIds.includes(o.id);
 
@@ -534,16 +545,40 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
                         {o.customer.address}
                       </div>
 
-                      {/* Status Badge */}
-                      <span
-                        className={`px-3 py-1.5 rounded-xl text-[10px] font-black tracking-widest uppercase ml-auto md:ml-2 ${
-                          isCompleted
-                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                            : 'bg-amber-100 text-amber-800 border border-amber-200'
-                        }`}
-                      >
-                        {o.status}
-                      </span>
+                      {/* Status Badge & Owner Edit/Photo Button */}
+                      <div className="flex items-center gap-1.5 ml-auto md:ml-2">
+                        <span
+                          className={`px-3 py-1.5 rounded-xl text-[10px] font-black tracking-widest uppercase ${
+                            isCompleted
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-amber-100 text-amber-800 border border-amber-200'
+                          }`}
+                        >
+                          {o.status}
+                        </span>
+                        {openEditOrderModal && (() => {
+                          const senderPicRaw = o.note ? o.note.split('-')[0].trim().toLowerCase() : '';
+                          const userPicClean = (user.name || '').toLowerCase().trim();
+                          const canManage =
+                            isServer ||
+                            (Boolean(userPicClean) &&
+                              Boolean(senderPicRaw) &&
+                              (senderPicRaw === userPicClean ||
+                                senderPicRaw.startsWith(userPicClean + ' ') ||
+                                senderPicRaw.startsWith(userPicClean + '-')));
+                          if (!canManage) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => openEditOrderModal(o.id)}
+                              className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-xl border border-blue-200 transition-colors cursor-pointer"
+                              title="Edit / Tambah Foto TF"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          );
+                        })()}
+                      </div>
                     </div>
                   </div>
 
@@ -614,7 +649,7 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
                     {/* Actions & Proof Cards (Col 4) */}
                     <div className="lg:col-span-4 flex flex-col gap-3 justify-between h-full">
                       {/* Action Buttons */}
-                      <div>
+                      <div className="space-y-2">
                         {isCompleted ? (
                           <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-100 text-center">
                             <span className="text-emerald-700 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5">
@@ -635,33 +670,72 @@ export const TransferHistorySection: React.FC<TransferHistorySectionProps> = ({
                             </span>
                           </div>
                         )}
+
+                        {openChatModal && (
+                          <button
+                            type="button"
+                            onClick={() => openChatModal(o.id)}
+                            className={`w-full py-2.5 px-3 rounded-xl font-bold text-xs border transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                              orderComments.length > 0
+                                ? 'bg-orange-50 hover:bg-orange-100 text-orange-700 border-orange-200'
+                                : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>
+                              {orderComments.length > 0
+                                ? `Chat / Komentar (${orderComments.length})`
+                                : 'Komentar / Lapor Kesalahan'}
+                            </span>
+                          </button>
+                        )}
+
+                        {latestComment && (
+                          <div
+                            onClick={() => openChatModal && openChatModal(o.id)}
+                            className="p-2.5 bg-orange-50/60 border border-orange-100 rounded-xl text-[11px] text-slate-700 cursor-pointer hover:bg-orange-50 transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-1 font-bold text-[10px] text-orange-700 mb-0.5">
+                              <span className="truncate">
+                                {latestComment.username} ({latestComment.area})
+                              </span>
+                              <span className="text-slate-400 font-normal shrink-0">{latestComment.createdAt}</span>
+                            </div>
+                            <p className="line-clamp-2 text-slate-600">{latestComment.message}</p>
+                          </div>
+                        )}
                       </div>
 
                       {/* Proof Images Gallery */}
                       {proofUrls.length > 0 && (
                         <div>
                           <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 flex items-center gap-1">
-                            <ImageIcon className="w-3.5 h-3.5 text-blue-500" /> Foto Bukti Pengiriman ({proofUrls.length})
+                            <ImageIcon className="w-3.5 h-3.5 text-blue-500" /> Foto TF / Bukti Pengiriman ({proofUrls.length})
                           </p>
                           <div className="flex flex-wrap gap-2">
                             {proofUrls.map((u, idx) => {
                               const driveId = getDriveId(u.url);
-                              const displayUrl = driveId ? `https://drive.google.com/thumbnail?id=${driveId}&sz=w500` : u.url;
+                              const displayUrl = driveId ? `https://lh3.googleusercontent.com/d/${driveId}` : u.url;
+                              const titleText = u.uploader ? `${u.area} • Pengirim: ${u.uploader}` : u.area;
 
                               return (
                                 <div
                                   key={idx}
+                                  title={titleText}
                                   onClick={() => openImageZoom(displayUrl, driveId || undefined)}
                                   className="group relative w-16 h-16 rounded-xl border border-slate-200 overflow-hidden bg-slate-100 cursor-pointer shadow-2xs hover:shadow-md transition-all"
                                 >
                                   <img
                                     src={displayUrl}
-                                    alt="Bukti"
+                                    alt={titleText || 'Bukti TF'}
                                     referrerPolicy="no-referrer"
                                     onError={(e) => {
                                       const target = e.currentTarget;
                                       if (driveId && !target.dataset.retry) {
                                         target.dataset.retry = '1';
+                                        target.src = `https://drive.google.com/thumbnail?id=${driveId}&sz=w500`;
+                                      } else if (driveId && target.dataset.retry === '1') {
+                                        target.dataset.retry = '2';
                                         target.src = `https://drive.google.com/uc?export=view&id=${driveId}`;
                                       } else {
                                         target.src = 'https://placehold.co/100x100/f8fafc/ef4444?text=Foto';

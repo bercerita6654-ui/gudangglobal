@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User, Order, OrderItem } from '../../types';
-import { fetchGAS, resizeImageFile } from '../../services/api';
+import { fetchGAS, resizeImageFile, parseGudangInfo, serializeGudangInfo } from '../../services/api';
 import { X } from 'lucide-react';
 
 interface ReceiveConfirmModalProps {
@@ -160,9 +160,11 @@ export const ReceiveConfirmModal: React.FC<ReceiveConfirmModalProps> = ({
           existingLaporan.push({ area: user.phone, url });
         });
 
-        const rInfoStr = JSON.stringify({
+        const existingParsed = parseGudangInfo(o.gudangInfo);
+        const rInfoStr = serializeGudangInfo({
           name: receiverInfoName,
-          items: groupedByOrder[orderId]
+          items: groupedByOrder[orderId],
+          comments: existingParsed.comments
         });
 
         const req = fetchGAS({

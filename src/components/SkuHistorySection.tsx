@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, Role, Order, OrderItem, SkuGroupData } from '../types';
-import { isUserInGroup, getStandardArea, parseDateString, parseLaporanUrls, getDriveId, fetchWarehouseAccounts, WarehouseAccount } from '../services/api';
-import { Search, RefreshCw, Edit3, Trash2, ArrowRight, Info } from 'lucide-react';
+import { isUserInGroup, getStandardArea, parseDateString, parseLaporanUrls, parseGudangInfo, getDriveId, fetchWarehouseAccounts, WarehouseAccount } from '../services/api';
+import { Search, RefreshCw, Edit3, Trash2, ArrowRight, Info, MessageSquare } from 'lucide-react';
 
 interface SkuHistorySectionProps {
   user: User;
@@ -12,6 +12,7 @@ interface SkuHistorySectionProps {
   openEditOrderModal: (orderId: string) => void;
   onDeleteOrder: (orderId: string) => void;
   openDiscrepancyModal: (group: SkuGroupData) => void;
+  openChatModal?: (orderId: string) => void;
   openImageZoom: (src: string, driveId?: string) => void;
 }
 
@@ -24,6 +25,7 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
   openEditOrderModal,
   onDeleteOrder,
   openDiscrepancyModal,
+  openChatModal,
   openImageZoom
 }) => {
   const [searchFilter, setSearchFilter] = useState('');
@@ -184,30 +186,22 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
 
     for (let i = 0; i < myTransfers.length; i++) {
       const o = myTransfers[i];
-      let rName = '-';
-      let rItems: any[] | null = null;
-
-      if (o.gudangInfo && o.gudangInfo.indexOf('{') === 0) {
-        try {
-          const p = JSON.parse(o.gudangInfo);
-          rName = p.name || '-';
-          if (p.items) rItems = p.items;
-          else if (p.qty !== undefined) {
-            let firstSku = '-';
-            let safeItems: OrderItem[] = [];
-            if (Array.isArray(o.items)) safeItems = o.items;
-            else if (typeof o.items === 'string') {
-              try {
-                safeItems = JSON.parse(o.items);
-              } catch (e) {}
-            }
-            if (safeItems.length > 0 && safeItems[0].sku) firstSku = safeItems[0].sku;
-            rItems = [{ sku: firstSku, qty: p.qty, totalQty: p.totalQty }];
-          }
-        } catch (e) {}
-      } else if (o.gudangInfo) {
-        rName = o.gudangInfo;
+      const parsedGudang = parseGudangInfo(o.gudangInfo);
+      const rName = parsedGudang.name || '-';
+      let rItems: any[] | null = parsedGudang.items;
+      if (!rItems && parsedGudang.qty !== undefined) {
+        let firstSku = '-';
+        let safeItems: OrderItem[] = [];
+        if (Array.isArray(o.items)) safeItems = o.items;
+        else if (typeof o.items === 'string') {
+          try {
+            safeItems = JSON.parse(o.items);
+          } catch (e) {}
+        }
+        if (safeItems.length > 0 && safeItems[0].sku) firstSku = safeItems[0].sku;
+        rItems = [{ sku: firstSku, qty: parsedGudang.qty, totalQty: parsedGudang.totalQty }];
       }
+      const commentsCount = parsedGudang.comments.length;
 
       const senderPic = o.note ? o.note.split('-')[0].trim() : '-';
 
@@ -257,6 +251,26 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
           skuMap[skuKey].qtyDiterima += qTerima;
         }
 
+        const existingProofs = parseLaporanUrls(o.laporanUrl);
+        const itemImgUrl = item.driveId
+          ? `https://drive.google.com/file/d/${item.driveId}/view`
+          : item.img && !String(item.img).includes('placehold.co')
+            ? item.img
+            : '';
+        let effectiveLaporanUrl = o.laporanUrl;
+        if (itemImgUrl) {
+          const itemDriveId = getDriveId(itemImgUrl);
+          const alreadyExists = existingProofs.some(
+            (p) => p.url === itemImgUrl || (itemDriveId && getDriveId(p.url) === itemDriveId)
+          );
+          if (!alreadyExists) {
+            effectiveLaporanUrl = JSON.stringify([
+              ...existingProofs,
+              { area: `${o.customer.phone} (${item.sku})`, sku: item.sku, url: itemImgUrl }
+            ]);
+          }
+        }
+
         skuMap[skuKey].history.push({
           id: o.id,
           date: o.date,
@@ -267,7 +281,8 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
           qtyTf: qTf,
           qtyDiterima: qTerima,
           status: o.status,
-          laporanUrl: o.laporanUrl,
+          laporanUrl: effectiveLaporanUrl,
+          commentsCount,
           timestamp: parseDateString(o.date)
         });
       }
@@ -490,24 +505,41 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
                                   <span>{h.date}</span>
                                   <span className="text-[10px] text-slate-400 font-medium">({h.id})</span>
                                 </div>
-                                {canManage && (
-                                  <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  {openChatModal && (
                                     <button
-                                      onClick={() => openEditOrderModal(h.id)}
-                                      className="text-blue-600 hover:text-blue-800 p-1 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
-                                      title="Edit Transaksi"
+                                      type="button"
+                                      onClick={() => openChatModal(h.id)}
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-black flex items-center gap-1 transition-colors cursor-pointer ${
+                                        (h.commentsCount || 0) > 0
+                                          ? 'bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100'
+                                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                      }`}
+                                      title="Chat / Komentar Kesalahan Transfer"
                                     >
-                                      <Edit3 className="w-3.5 h-3.5" />
+                                      <MessageSquare className="w-3 h-3" />
+                                      {(h.commentsCount || 0) > 0 && <span>{h.commentsCount}</span>}
                                     </button>
-                                    <button
-                                      onClick={() => onDeleteOrder(h.id)}
-                                      className="text-rose-600 hover:text-rose-800 p-1 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer"
-                                      title="Hapus Transaksi"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                )}
+                                  )}
+                                  {canManage && (
+                                    <>
+                                      <button
+                                        onClick={() => openEditOrderModal(h.id)}
+                                        className="text-blue-600 hover:text-blue-800 p-1 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+                                        title="Edit Transaksi"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        onClick={() => onDeleteOrder(h.id)}
+                                        className="text-rose-600 hover:text-rose-800 p-1 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer"
+                                        title="Hapus Transaksi"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
                               </div>
 
                               <div className="text-xs font-semibold leading-relaxed text-slate-800 mb-2">
@@ -531,13 +563,27 @@ export const SkuHistorySection: React.FC<SkuHistorySectionProps> = ({
                                 <div className="flex gap-1.5">
                                   {proofUrls.map((u, pIdx) => {
                                     const driveId = getDriveId(u.url);
-                                    const displayUrl = driveId ? `https://drive.google.com/thumbnail?id=${driveId}&sz=w200` : u.url;
+                                    const displayUrl = driveId ? `https://lh3.googleusercontent.com/d/${driveId}` : u.url;
+                                    const titleText = u.uploader ? `${u.area} • Pengirim: ${u.uploader}` : u.area;
                                     return (
                                       <img
                                         key={pIdx}
                                         src={displayUrl}
-                                        alt="Bukti"
+                                        alt={titleText || 'Bukti TF'}
+                                        title={titleText}
                                         referrerPolicy="no-referrer"
+                                        onError={(e) => {
+                                          const target = e.currentTarget;
+                                          if (driveId && !target.dataset.retry) {
+                                            target.dataset.retry = '1';
+                                            target.src = `https://drive.google.com/thumbnail?id=${driveId}&sz=w300`;
+                                          } else if (driveId && target.dataset.retry === '1') {
+                                            target.dataset.retry = '2';
+                                            target.src = `https://drive.google.com/uc?export=view&id=${driveId}`;
+                                          } else {
+                                            target.src = 'https://placehold.co/100x100/f8fafc/ef4444?text=Foto';
+                                          }
+                                        }}
                                         onClick={() => openImageZoom(displayUrl, driveId || undefined)}
                                         className="w-9 h-9 rounded-lg border border-slate-200 object-cover cursor-zoom-in hover:scale-105 transition-transform shadow-2xs"
                                       />

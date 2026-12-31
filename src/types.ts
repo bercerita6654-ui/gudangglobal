@@ -48,6 +48,11 @@ export interface Order {
   laporanUrl?: string;
 }
 
+export interface TransferPhotoItem {
+  file: File;
+  preview: string;
+}
+
 export interface TransferCartItem {
   sku: string;
   name: string;
@@ -62,11 +67,25 @@ export interface TransferCartItem {
     'Lantai 3': number;
   };
   note: string;
+  photos?: TransferPhotoItem[];
 }
 
 export interface LaporanUrlItem {
   area: string;
   url: string;
+  uploader?: string;
+  sku?: string;
+}
+
+export interface TransferComment {
+  id: string;
+  username: string;
+  area: string;
+  role?: Role;
+  issueType?: string;
+  message: string;
+  createdAt: string;
+  timestamp: number;
 }
 
 export interface SkuHistoryRecord {
@@ -80,6 +99,7 @@ export interface SkuHistoryRecord {
   qtyDiterima: number;
   status: string;
   laporanUrl?: string;
+  commentsCount?: number;
   timestamp?: number;
 }
 

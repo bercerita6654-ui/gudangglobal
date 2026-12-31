@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { User, Role, Order, OrderItem } from '../../types';
-import { isUserInGroup, fetchGAS, resizeImageFile, parseLaporanUrls } from '../../services/api';
-import { X, User as UserIcon, MapPin, Edit, ZoomIn } from 'lucide-react';
+import { isUserInGroup, fetchGAS, resizeImageFile, parseLaporanUrls, getDriveId, parseGudangInfo } from '../../services/api';
+import { X, User as UserIcon, MapPin, Edit, ZoomIn, Image as ImageIcon, MessageSquare } from 'lucide-react';
 
 interface OrderDetailModalProps {
   order: Order | null;
@@ -9,6 +9,7 @@ interface OrderDetailModalProps {
   role: Role;
   onClose: () => void;
   onSuccess: () => void;
+  openChatModal?: (orderId: string) => void;
   openImageZoom: (src: string, driveId?: string) => void;
   showAlert: (type: 'success' | 'warning', title: string, message: string) => void;
 }
@@ -19,6 +20,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   role,
   onClose,
   onSuccess,
+  openChatModal,
   openImageZoom,
   showAlert
 }) => {
@@ -220,13 +222,76 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
           </div>
 
+          {(() => {
+            const proofUrls = parseLaporanUrls(order.laporanUrl);
+            if (proofUrls.length === 0) return null;
+            return (
+              <div className="space-y-3">
+                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1 flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-blue-500" /> Foto TF ({proofUrls.length})
+                </h4>
+                <div className="flex flex-wrap gap-2.5 bg-slate-50 p-4 rounded-2xl border border-slate-100">
+                  {proofUrls.map((u, idx) => {
+                    const driveId = getDriveId(u.url);
+                    const displayUrl = driveId ? `https://lh3.googleusercontent.com/d/${driveId}` : u.url;
+                    const titleText = u.uploader ? `${u.area} • Pengirim: ${u.uploader}` : u.area;
+                    return (
+                      <div
+                        key={idx}
+                        onClick={() => openImageZoom(displayUrl, driveId || undefined)}
+                        title={titleText}
+                        className="group relative w-16 h-16 rounded-xl border border-slate-200 overflow-hidden bg-white cursor-zoom-in shadow-2xs hover:shadow-md transition-all"
+                      >
+                        <img
+                          src={displayUrl}
+                          alt={titleText || `Foto TF ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (driveId && !target.dataset.retry) {
+                              target.dataset.retry = '1';
+                              target.src = `https://drive.google.com/thumbnail?id=${driveId}&sz=w500`;
+                            } else if (driveId && target.dataset.retry === '1') {
+                              target.dataset.retry = '2';
+                              target.src = `https://drive.google.com/uc?export=view&id=${driveId}`;
+                            } else {
+                              target.src = 'https://placehold.co/100x100/f8fafc/ef4444?text=Foto';
+                            }
+                          }}
+                          className="w-full h-full object-cover group-hover:scale-110 transition-transform"
+                        />
+                        <div className="absolute inset-0 bg-slate-900/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                          <ZoomIn className="w-4 h-4 text-white" />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Upload Bukti Susulan hidden per user request */}
         </div>
 
         <div className="p-5 bg-white border-t border-slate-100 flex justify-center gap-3">
+          {openChatModal && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetId = order.id;
+                onClose();
+                openChatModal(targetId);
+              }}
+              className="flex-1 bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 font-black py-3.5 rounded-xl text-xs sm:text-sm transition-colors tracking-wide flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span>Chat ({parseGudangInfo(order.gudangInfo).comments.length})</span>
+            </button>
+          )}
           <button
             onClick={onClose}
-            className="w-full bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900 font-bold py-3.5 rounded-xl text-sm transition-colors tracking-wide cursor-pointer"
+            className="flex-1 bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900 font-bold py-3.5 rounded-xl text-sm transition-colors tracking-wide cursor-pointer"
           >
             Tutup
           </button>

@@ -1,11 +1,13 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { User, Role, Product, Order, SkuGroupData, AlertModalState } from './types';
-import { loadCatalogData, fetchGAS } from './services/api';
+import { loadCatalogData, fetchGAS, isUserInGroup } from './services/api';
+import { playNotificationSound, unlockNotificationAudio } from './services/notificationSound';
 import { LoginView } from './components/LoginView';
 import { Header } from './components/Header';
 import { CatalogSection } from './components/CatalogSection';
 import { TransferHistorySection } from './components/TransferHistorySection';
 import { SkuHistorySection } from './components/SkuHistorySection';
+import { ChatSection } from './components/ChatSection';
 import { UploadImageSection } from './components/UploadImageSection';
 import { GoogleWorkspacePanel } from './components/GoogleWorkspacePanel';
 
@@ -13,6 +15,7 @@ import { ReceiveConfirmModal } from './components/modals/ReceiveConfirmModal';
 import { OrderDetailModal } from './components/modals/OrderDetailModal';
 import { EditOrderModal } from './components/modals/EditOrderModal';
 import { DiscrepancyModal } from './components/modals/DiscrepancyModal';
+import { TransferChatModal } from './components/modals/TransferChatModal';
 import { ImageZoomModal } from './components/modals/ImageZoomModal';
 import { AlertModal } from './components/modals/AlertModal';
 
@@ -40,9 +43,13 @@ export function App() {
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [editOrderId, setEditOrderId] = useState<string | null>(null);
+  const [chatOrderId, setChatOrderId] = useState<string | null>(null);
   const [discrepancySkuGroup, setDiscrepancySkuGroup] = useState<SkuGroupData | null>(null);
   const [imageZoom, setImageZoom] = useState<{ src: string | null; driveId?: string }>({ src: null });
   const [transferHistoryInitialSearch, setTransferHistoryInitialSearch] = useState('');
+
+  const knownIncomingIdsRef = useRef<Set<string> | null>(null);
+  const knownReceivedIdsRef = useRef<Set<string> | null>(null);
 
   const showAlert = useCallback((type: 'success' | 'warning', title: string, message: string) => {
     setAlertState({
@@ -71,9 +78,9 @@ export function App() {
     }
   }, [showAlert]);
 
-  // Fetch Orders
-  const handleFetchOrders = useCallback(async () => {
-    setIsLoadingOrders(true);
+  // Fetch Orders (silent mode skips loading spinner for background notification checks)
+  const fetchOrdersInternal = useCallback(async (silent = false) => {
+    if (!silent) setIsLoadingOrders(true);
     try {
       const res = await fetch(
         'https://script.google.com/macros/s/AKfycbw7r1WzZPKwddIfM88iLEEGnFVYBJD2u4f3NpO33xhS74duAXyuILExIkEiamTNjff-/exec'
@@ -85,11 +92,24 @@ export function App() {
     } catch (e) {
       console.error('Error fetching orders:', e);
     } finally {
-      setIsLoadingOrders(false);
+      if (!silent) setIsLoadingOrders(false);
     }
   }, []);
 
+  const handleFetchOrders = useCallback(() => {
+    return fetchOrdersInternal(false);
+  }, [fetchOrdersInternal]);
+
+  const handleOrderUpdated = useCallback((updatedOrder: Order) => {
+    setOrders((prev) =>
+      prev.map((o) => (String(o.id) === String(updatedOrder.id) ? updatedOrder : o))
+    );
+  }, []);
+
   const handleLoginSuccess = (userRole: Role, userData: User) => {
+    unlockNotificationAudio();
+    knownIncomingIdsRef.current = null;
+    knownReceivedIdsRef.current = null;
     setUser(userData);
     setRole(userRole);
 
@@ -107,6 +127,8 @@ export function App() {
   };
 
   const handleLogout = () => {
+    knownIncomingIdsRef.current = null;
+    knownReceivedIdsRef.current = null;
     setUser(null);
     setActiveView('gudang');
     showAlert('success', 'Logged Out', 'Sesi Anda telah diakhiri dengan aman.');
@@ -198,6 +220,95 @@ export function App() {
     setTransferHistoryInitialSearch(orderId);
   };
 
+  // Unlock audio on user interaction
+  useEffect(() => {
+    const unlock = () => unlockNotificationAudio();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Background polling every 20s while logged in for incoming/received notification sounds
+  useEffect(() => {
+    if (!user) return;
+    const interval = setInterval(() => {
+      fetchOrdersInternal(true);
+    }, 20000);
+    return () => clearInterval(interval);
+  }, [user, fetchOrdersInternal]);
+
+  // Detect new incoming transfers ("Ada barang masuk") and newly received transfers ("Sudah diterima")
+  useEffect(() => {
+    if (!user || orders.length === 0) return;
+
+    const isServer = role === 'server';
+    const myArea = String(user.phone || '').toLowerCase();
+    const myName = String(user.name || '').toLowerCase();
+
+    const currentIncomingIds = new Set<string>();
+    const currentReceivedIds = new Set<string>();
+
+    orders.forEach((o) => {
+      if (!o || !o.customer || o.customer.name !== 'INTERNAL_TRANSFER') return;
+      const status = String(o.status || '').trim().toLowerCase();
+      const target = String(o.customer.address || '').toLowerCase();
+      const sender = String(o.customer.phone || '').toLowerCase();
+      const note = String(o.note || '').toLowerCase();
+
+      const isIncomingPending =
+        status !== 'diterima' &&
+        status !== 'selesai' &&
+        status !== 'disimpan' &&
+        (isServer || isUserInGroup(myArea, target));
+
+      if (isIncomingPending) {
+        currentIncomingIds.add(String(o.id));
+      }
+
+      const isRelevant =
+        isServer ||
+        isUserInGroup(myArea, target) ||
+        isUserInGroup(myArea, sender) ||
+        (myName.length >= 2 && note.includes(myName));
+
+      if (isRelevant && (status === 'diterima' || status === 'selesai')) {
+        currentReceivedIds.add(String(o.id));
+      }
+    });
+
+    if (knownIncomingIdsRef.current === null || knownReceivedIdsRef.current === null) {
+      knownIncomingIdsRef.current = currentIncomingIds;
+      knownReceivedIdsRef.current = currentReceivedIds;
+      return;
+    }
+
+    let hasNewIncoming = false;
+    currentIncomingIds.forEach((id) => {
+      if (!knownIncomingIdsRef.current!.has(id)) {
+        hasNewIncoming = true;
+      }
+    });
+
+    let hasNewReceived = false;
+    currentReceivedIds.forEach((id) => {
+      if (!knownReceivedIdsRef.current!.has(id)) {
+        hasNewReceived = true;
+      }
+    });
+
+    knownIncomingIdsRef.current = currentIncomingIds;
+    knownReceivedIdsRef.current = currentReceivedIds;
+
+    if (hasNewIncoming) {
+      playNotificationSound('incoming');
+    } else if (hasNewReceived) {
+      playNotificationSound('received');
+    }
+  }, [orders, user, role]);
+
   // On initial mount if user exists
   useEffect(() => {
     if (user) {
@@ -255,6 +366,8 @@ export function App() {
               setIsReceiveModalOpen(true);
             }}
             openOrderDetail={(order) => setDetailOrder(order)}
+            openEditOrderModal={handleOpenEditOrderModal}
+            openChatModal={(id) => setChatOrderId(id)}
             openImageZoom={(src, driveId) => setImageZoom({ src, driveId })}
             initialSearch={transferHistoryInitialSearch}
           />
@@ -270,7 +383,19 @@ export function App() {
             openEditOrderModal={handleOpenEditOrderModal}
             onDeleteOrder={handleDeleteOrder}
             openDiscrepancyModal={(group) => setDiscrepancySkuGroup(group)}
+            openChatModal={(id) => setChatOrderId(id)}
             openImageZoom={(src, driveId) => setImageZoom({ src, driveId })}
+          />
+        )}
+
+        {activeView === 'chat-kesalahan' && (
+          <ChatSection
+            user={user}
+            role={role}
+            orders={orders}
+            isLoadingOrders={isLoadingOrders}
+            onRefreshOrders={handleFetchOrders}
+            openChatModal={(id) => setChatOrderId(id)}
           />
         )}
 
@@ -295,7 +420,11 @@ export function App() {
         orders={orders}
         user={user}
         onClose={() => setIsReceiveModalOpen(false)}
-        onSuccess={handleFetchOrders}
+        onSuccess={() => {
+          receiveModalIds.forEach((id) => knownReceivedIdsRef.current?.add(String(id)));
+          playNotificationSound('received');
+          handleFetchOrders();
+        }}
         showAlert={showAlert}
       />
 
@@ -305,6 +434,7 @@ export function App() {
         role={role}
         onClose={() => setDetailOrder(null)}
         onSuccess={handleFetchOrders}
+        openChatModal={(id) => setChatOrderId(id)}
         openImageZoom={(src, driveId) => setImageZoom({ src, driveId })}
         showAlert={showAlert}
       />
@@ -316,6 +446,7 @@ export function App() {
         role={role}
         onClose={() => setEditOrderId(null)}
         onSuccess={handleFetchOrders}
+        openImageZoom={(src, driveId) => setImageZoom({ src, driveId })}
         showAlert={showAlert}
       />
 
@@ -326,6 +457,18 @@ export function App() {
           const o = orders.find((ord) => String(ord.id) === String(id));
           if (o) setDetailOrder(o);
         }}
+        onOpenChatModal={(id) => setChatOrderId(id)}
+      />
+
+      <TransferChatModal
+        orderId={chatOrderId}
+        orders={orders}
+        user={user}
+        role={role}
+        onClose={() => setChatOrderId(null)}
+        onOrderUpdated={handleOrderUpdated}
+        onRefreshOrders={() => fetchOrdersInternal(true)}
+        showAlert={showAlert}
       />
 
       <ImageZoomModal

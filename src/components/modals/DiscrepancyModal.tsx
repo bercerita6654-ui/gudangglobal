@@ -1,17 +1,19 @@
 import React from 'react';
 import { SkuGroupData } from '../../types';
-import { AlertTriangle, X, ArrowRight } from 'lucide-react';
+import { AlertTriangle, X, ArrowRight, MessageSquare } from 'lucide-react';
 
 interface DiscrepancyModalProps {
   skuGroup: SkuGroupData | null;
   onClose: () => void;
   onOpenOrderDetail: (orderId: string) => void;
+  onOpenChatModal?: (orderId: string) => void;
 }
 
 export const DiscrepancyModal: React.FC<DiscrepancyModalProps> = ({
   skuGroup,
   onClose,
-  onOpenOrderDetail
+  onOpenOrderDetail,
+  onOpenChatModal
 }) => {
   if (!skuGroup) return null;
 
@@ -95,7 +97,22 @@ export const DiscrepancyModal: React.FC<DiscrepancyModalProps> = ({
                         TF: <span className="font-black text-slate-700">{h.qtyTf}</span>, Terima:{' '}
                         <span className="font-black text-slate-700">{h.qtyDiterima}</span>
                       </div>
-                      <div className="font-black text-rose-600">{hDiffText}</div>
+                      <div className="flex items-center gap-2">
+                        <div className="font-black text-rose-600">{hDiffText}</div>
+                        {onOpenChatModal && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenChatModal(h.id);
+                            }}
+                            className="px-2 py-1 bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            Chat
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

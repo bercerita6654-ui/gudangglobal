@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { Product, Order, LaporanUrlItem } from '../types';
+import { Product, Order, LaporanUrlItem, TransferComment } from '../types';
 
 export const API_URL = "https://script.google.com/macros/s/AKfycbw7r1WzZPKwddIfM88iLEEGnFVYBJD2u4f3NpO33xhS74duAXyuILExIkEiamTNjff-/exec";
 
@@ -164,19 +164,96 @@ export function extractSKU(str: any): string | null {
 
 export function getDriveId(url: string | undefined | null): string | null {
   if (!url) return null;
-  const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/) || url.match(/[?&]id=([a-zA-Z0-9_-]+)/) || url.match(/id=([a-zA-Z0-9_-]+)/);
-  return match ? match[1] : null;
+  const s = String(url).trim();
+  const match =
+    s.match(/\/d\/([a-zA-Z0-9_-]+)/) ||
+    s.match(/[?&]id=([a-zA-Z0-9_-]+)/) ||
+    s.match(/id=([a-zA-Z0-9_-]+)/);
+  if (match) return match[1];
+  if (s.length >= 20 && !s.includes(' ') && !s.includes('/') && !s.includes(':')) {
+    return s;
+  }
+  return null;
 }
 
-export function parseLaporanUrls(urlStr: string | undefined | null): LaporanUrlItem[] {
+export function parseLaporanUrls(urlStr: string | LaporanUrlItem[] | undefined | null): LaporanUrlItem[] {
   if (!urlStr) return [];
-  try {
-    const parsed = JSON.parse(urlStr);
-    if (Array.isArray(parsed)) return parsed;
-    return [{ area: 'Gudang', url: urlStr }];
-  } catch (e) {
-    return [{ area: 'Gudang', url: urlStr }];
+  if (Array.isArray(urlStr)) {
+    return urlStr.filter((u) => u && typeof u.url === 'string' && u.url.trim() !== '' && !u.url.includes('upload_success'));
   }
+  const trimmed = String(urlStr).trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined' || trimmed === '[]') return [];
+  try {
+    let parsed = JSON.parse(trimmed);
+    if (typeof parsed === 'string') {
+      parsed = JSON.parse(parsed);
+    }
+    if (Array.isArray(parsed)) {
+      return parsed.filter((u) => u && typeof u.url === 'string' && u.url.trim() !== '' && !u.url.includes('upload_success'));
+    }
+    if (parsed && typeof parsed === 'object' && typeof parsed.url === 'string' && parsed.url.trim() !== '') {
+      return [parsed];
+    }
+    return [];
+  } catch (e) {
+    if (trimmed.startsWith('http') || getDriveId(trimmed)) {
+      return [{ area: 'Gudang', url: trimmed }];
+    }
+    return [];
+  }
+}
+
+export interface ParsedGudangInfo {
+  name: string;
+  items: any[] | null;
+  qty?: number;
+  totalQty?: number;
+  comments: TransferComment[];
+}
+
+export function parseGudangInfo(gudangInfoStr: string | undefined | null): ParsedGudangInfo {
+  if (!gudangInfoStr) {
+    return { name: '', items: null, comments: [] };
+  }
+  const str = String(gudangInfoStr).trim();
+  if (!str) {
+    return { name: '', items: null, comments: [] };
+  }
+  if (str.startsWith('{')) {
+    try {
+      const p = JSON.parse(str);
+      return {
+        name: typeof p.name === 'string' ? p.name : '',
+        items: Array.isArray(p.items) ? p.items : null,
+        qty: p.qty,
+        totalQty: p.totalQty,
+        comments: Array.isArray(p.comments) ? p.comments : []
+      };
+    } catch (e) {
+      return { name: str, items: null, comments: [] };
+    }
+  }
+  return { name: str, items: null, comments: [] };
+}
+
+export function serializeGudangInfo(info: ParsedGudangInfo): string {
+  const hasItems = Array.isArray(info.items);
+  const hasQty = info.qty !== undefined;
+  const hasComments = Array.isArray(info.comments) && info.comments.length > 0;
+
+  if (!hasItems && !hasQty && !hasComments) {
+    return info.name || '';
+  }
+
+  const payload: Record<string, any> = {
+    name: info.name || ''
+  };
+  if (hasItems) payload.items = info.items;
+  if (hasQty) payload.qty = info.qty;
+  if (info.totalQty !== undefined) payload.totalQty = info.totalQty;
+  if (hasComments) payload.comments = info.comments;
+
+  return JSON.stringify(payload);
 }
 
 export function parseDateString(dateStr: string | undefined | null): number {
